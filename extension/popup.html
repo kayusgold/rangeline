@@ -48,6 +48,23 @@
       </div>
     </section>
 
+    <section class="settings-bar settings-bar-sub">
+      <div class="setting">
+        <label for="speedLimitKbps">Speed Cap</label>
+        <select id="speedLimitKbps">
+          <option value="0">Unlimited</option>
+          <option value="1024">1 MB/s</option>
+          <option value="2048">2 MB/s</option>
+          <option value="5120">5 MB/s</option>
+          <option value="10240">10 MB/s</option>
+        </select>
+      </div>
+      <label class="checkbox-setting">
+        <input type="checkbox" id="autoUnpack" />
+        <span>Auto-Unpack (.zip / .rar / .tar)</span>
+      </label>
+    </section>
+
     <form id="addForm" class="add-bar">
       <input id="urlInput" type="url" placeholder="Paste URL to download with dl…" required />
       <button type="submit" class="btn-primary">Grab</button>

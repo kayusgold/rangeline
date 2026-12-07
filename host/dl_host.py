@@ -132,6 +132,8 @@ def handle_message(msg: dict) -> dict:
                 "dir": dest_dir,
                 "concurrency": conc,
                 "headers": headers,
+                "referer": msg.get("referer") or "",
+                "autoUnpack": bool(msg.get("autoUnpack", False)),
             },
         )
 
@@ -160,6 +162,33 @@ def handle_message(msg: dict) -> dict:
             conc = msg.get("concurrency", "auto")
             daemon_request(int(state["port"]), state["secret"], "POST", "/concurrency", {"concurrency": conc})
         return {"ok": True}
+
+    if action == "set_speed_limit":
+        state = ensure_daemon()
+        kbps = max(0, int(msg.get("kbps") or 0))
+        return daemon_request(int(state["port"]), state["secret"], "POST", "/speed_limit", {"kbps": kbps})
+
+    if action == "swap_url":
+        gid = msg.get("gid")
+        url = (msg.get("url") or "").strip()
+        if not gid or not url:
+            return {"ok": False, "error": "Missing gid or url"}
+        state = ensure_daemon()
+        headers = {}
+        if msg.get("cookies"):
+            headers["Cookie"] = msg["cookies"]
+        if msg.get("referer"):
+            headers["Referer"] = msg["referer"]
+        if msg.get("userAgent"):
+            headers["User-Agent"] = msg["userAgent"]
+        return daemon_request(int(state["port"]), state["secret"], "POST", f"/swap_url/{gid}", {"url": url, "headers": headers})
+
+    if action in ("verify", "unpack"):
+        gid = msg.get("gid")
+        if not gid:
+            return {"ok": False, "error": "Missing gid"}
+        state = ensure_daemon()
+        return daemon_request(int(state["port"]), state["secret"], "POST", f"/{action}/{gid}", {})
 
     if action == "open_folder":
         path = msg.get("path") or ""

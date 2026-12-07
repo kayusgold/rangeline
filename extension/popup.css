@@ -159,6 +159,30 @@ body {
   min-width: 0;
 }
 
+.settings-bar-sub {
+  padding-top: 7px;
+  padding-bottom: 7px;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.checkbox-setting {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  padding-bottom: 4px;
+}
+
+.extra-info {
+  font-size: 10px;
+  color: var(--muted);
+  margin-bottom: 6px;
+  word-break: break-all;
+}
+
 .add-bar {
   display: flex;
   gap: 6px;

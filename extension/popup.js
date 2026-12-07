@@ -4,6 +4,8 @@ const DEFAULT_SETTINGS = {
   autoIntercept: true,
   minSizeMB: 10,
   concurrency: "auto",
+  speedLimitKbps: 0,
+  autoUnpack: false,
   downloadDir: "~/Downloads"
 };
 
@@ -12,6 +14,8 @@ const els = {
   autoIntercept: document.getElementById("autoIntercept"),
   minSizeMB: document.getElementById("minSizeMB"),
   concurrency: document.getElementById("concurrency"),
+  speedLimitKbps: document.getElementById("speedLimitKbps"),
+  autoUnpack: document.getElementById("autoUnpack"),
   downloadDir: document.getElementById("downloadDir"),
   addForm: document.getElementById("addForm"),
   urlInput: document.getElementById("urlInput"),
@@ -51,6 +55,8 @@ async function loadSettings() {
   els.autoIntercept.checked = Boolean(s.autoIntercept);
   els.minSizeMB.value = String(s.minSizeMB);
   els.concurrency.value = String(s.concurrency);
+  els.speedLimitKbps.value = String(s.speedLimitKbps || 0);
+  els.autoUnpack.checked = Boolean(s.autoUnpack);
   els.downloadDir.value = s.downloadDir;
 }
 
@@ -59,6 +65,8 @@ async function saveSettings() {
     autoIntercept: els.autoIntercept.checked,
     minSizeMB: Number(els.minSizeMB.value),
     concurrency: els.concurrency.value === "auto" ? "auto" : Number(els.concurrency.value),
+    speedLimitKbps: Number(els.speedLimitKbps.value || 0),
+    autoUnpack: els.autoUnpack.checked,
     downloadDir: els.downloadDir.value.trim() || "~/Downloads"
   });
 }
@@ -91,6 +99,10 @@ function renderDownloads(items) {
         : item.errorMessage || item.status;
     const sizeText = `${formatBytes(item.completedLength)} / ${item.totalLength > 0 ? formatBytes(item.totalLength) : "?"}`;
 
+    const extraNotes = [];
+    if (item.sha256) extraNotes.push(`SHA-256: ${item.sha256.slice(0, 16)}…`);
+    if (item.unpackStatus) extraNotes.push(item.unpackStatus);
+
     card.innerHTML = `
       <div class="card-top">
         <div class="filename" title="${item.filename}">${item.filename}</div>
@@ -103,6 +115,7 @@ function renderDownloads(items) {
         <span>${sizeText} (${pct.toFixed(1)}%)</span>
         <span>${speedText}</span>
       </div>
+      ${extraNotes.length ? `<div class="extra-info">${extraNotes.join(" · ")}</div>` : ""}
       <div class="actions"></div>
     `;
 
@@ -126,6 +139,50 @@ function renderDownloads(items) {
         await refreshStatus();
       });
       actions.appendChild(resumeBtn);
+
+      if (item.expired || item.status === "error") {
+        const refreshBtn = document.createElement("button");
+        refreshBtn.className = "btn-sm";
+        refreshBtn.textContent = "Refresh Link";
+        refreshBtn.title = item.referer
+          ? "Opens source page in Chrome; next download swaps URL and resumes"
+          : "Re-grab link from Chrome to resume existing .dlpart";
+        refreshBtn.addEventListener("click", async () => {
+          await chrome.storage.local.set({
+            pendingSwap: { gid: item.gid, expiresAt: Date.now() + 5 * 60 * 1000 }
+          });
+          if (item.referer) {
+            await chrome.tabs.create({ url: item.referer });
+          }
+        });
+        actions.appendChild(refreshBtn);
+      }
+    }
+
+    if (item.status === "complete") {
+      if (!item.sha256) {
+        const verifyBtn = document.createElement("button");
+        verifyBtn.className = "btn-sm";
+        verifyBtn.textContent = "SHA-256";
+        verifyBtn.addEventListener("click", async () => {
+          verifyBtn.textContent = "Hashing…";
+          await sendHost({ action: "verify", gid: item.gid });
+          await refreshStatus();
+        });
+        actions.appendChild(verifyBtn);
+      }
+
+      if (/\.(zip|rar|tar|tgz|tar\.gz|tar\.bz2|tar\.xz)$/i.test(item.filename)) {
+        const unpackBtn = document.createElement("button");
+        unpackBtn.className = "btn-sm";
+        unpackBtn.textContent = "Unpack";
+        unpackBtn.addEventListener("click", async () => {
+          unpackBtn.textContent = "Unpacking…";
+          await sendHost({ action: "unpack", gid: item.gid });
+          await refreshStatus();
+        });
+        actions.appendChild(unpackBtn);
+      }
     }
 
     const folderBtn = document.createElement("button");
@@ -189,6 +246,15 @@ els.concurrency.addEventListener("change", async () => {
     // ignore if host offline
   }
 });
+els.speedLimitKbps.addEventListener("change", async () => {
+  await saveSettings();
+  try {
+    await sendHost({ action: "set_speed_limit", kbps: Number(els.speedLimitKbps.value || 0) });
+  } catch {
+    // ignore if host offline
+  }
+});
+els.autoUnpack.addEventListener("change", saveSettings);
 els.downloadDir.addEventListener("change", saveSettings);
 
 els.addForm.addEventListener("submit", async (e) => {
@@ -200,7 +266,8 @@ els.addForm.addEventListener("submit", async (e) => {
     action: "enqueue",
     url,
     dir: els.downloadDir.value.trim() || "~/Downloads",
-    concurrency: els.concurrency.value === "auto" ? "auto" : Number(els.concurrency.value)
+    concurrency: els.concurrency.value === "auto" ? "auto" : Number(els.concurrency.value),
+    autoUnpack: els.autoUnpack.checked
   });
   els.urlInput.value = "";
   await refreshStatus();

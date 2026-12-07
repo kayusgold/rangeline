@@ -4,6 +4,8 @@ const DEFAULT_SETTINGS = {
   autoIntercept: true,
   minSizeMB: 10,
   concurrency: "auto",
+  speedLimitKbps: 0,
+  autoUnpack: false,
   downloadDir: "~/Downloads"
 };
 
@@ -29,12 +31,37 @@ async function sendToHost(payload) {
 async function enqueueDownload({ url, filename, referer }) {
   const settings = await getSettings();
   const cookies = await getCookieHeader(url);
+
+  // Check if we're waiting to swap an expired download's URL
+  const { pendingSwap } = await chrome.storage.local.get("pendingSwap");
+  if (pendingSwap && pendingSwap.gid && Date.now() < pendingSwap.expiresAt) {
+    await chrome.storage.local.remove("pendingSwap");
+    const swapResp = await sendToHost({
+      action: "swap_url",
+      gid: pendingSwap.gid,
+      url,
+      cookies,
+      referer: referer || "",
+      userAgent: navigator.userAgent
+    });
+    if (swapResp && swapResp.ok) {
+      chrome.notifications.create({
+        type: "basic",
+        iconUrl: "icons/icon-128.png",
+        title: "dl Grabber",
+        message: `Refreshed link and resumed ${filename || "download"}`
+      });
+      return swapResp;
+    }
+  }
+
   const resp = await sendToHost({
     action: "enqueue",
     url,
     filename: filename || "",
     dir: settings.downloadDir,
     concurrency: settings.concurrency,
+    autoUnpack: Boolean(settings.autoUnpack),
     cookies,
     referer: referer || "",
     userAgent: navigator.userAgent

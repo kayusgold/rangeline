@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -29,9 +31,12 @@ DEFAULT_DOWNLOAD_DIR = Path.home() / "Downloads"
 
 
 class JobRecord:
-    def __init__(self, gid: str, dl: RangeDownloader) -> None:
+    def __init__(self, gid: str, dl: RangeDownloader, referer: str = "", auto_unpack: bool = False) -> None:
         self.gid = gid
         self.dl = dl
+        self.referer = referer or dl.headers.get("Referer", "")
+        self.auto_unpack = auto_unpack
+        self.unpack_status = ""
         self.thread: threading.Thread | None = None
         self.last_bytes = dl.completed_bytes
         self.last_time = time.monotonic()
@@ -60,15 +65,49 @@ class JobRecord:
             "dir": self.dl.dest_dir,
             "path": str(self.dl.final_path),
             "url": self.dl.url,
+            "referer": self.referer,
             "totalLength": self.dl.total_size,
             "completedLength": cur_bytes,
             "downloadSpeed": self.speed if self.dl.status == "downloading" else 0,
             "connections": self.dl.active_workers,
             "targetConns": self.dl.target_conns,
             "autoMode": self.dl.auto_mode,
+            "expired": self.dl.expired,
+            "sha256": self.dl.sha256,
+            "autoUnpack": self.auto_unpack,
+            "unpackStatus": self.unpack_status,
             "errorCode": "1" if self.dl.status == "error" else "0",
             "errorMessage": self.dl.error_message,
         }
+
+
+def unpack_archive(file_path: Path) -> str:
+    """Safely extract .zip, .tar.*, or .rar into a subfolder next to the archive."""
+    if not file_path.exists():
+        raise FileNotFoundError(f"File not found: {file_path}")
+    name_low = file_path.name.lower()
+    out_dir = file_path.parent / file_path.stem
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if name_low.endswith(".zip"):
+        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(file_path), str(out_dir)], check=True)
+        return f"Extracted to {out_dir.name}/"
+    if name_low.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")):
+        subprocess.run(["/usr/bin/tar", "-xf", str(file_path), "-C", str(out_dir)], check=True)
+        return f"Extracted to {out_dir.name}/"
+    if name_low.endswith(".rar"):
+        for tool in ("unar", "unrar", "7z"):
+            bin_path = shutil.which(tool) or (f"/opt/homebrew/bin/{tool}" if os.path.exists(f"/opt/homebrew/bin/{tool}") else None)
+            if bin_path:
+                if tool == "unar":
+                    subprocess.run([bin_path, "-o", str(out_dir), str(file_path)], check=True)
+                elif tool == "unrar":
+                    subprocess.run([bin_path, "x", "-o+", str(file_path), str(out_dir) + "/"], check=True)
+                else:
+                    subprocess.run([bin_path, "x", str(file_path), f"-o{out_dir}", "-y"], check=True)
+                return f"Extracted to {out_dir.name}/"
+        raise RuntimeError("No .rar extractor found (install with: brew install unar)")
+    raise RuntimeError(f"Unsupported archive format: {file_path.suffix}")
 
 
 class DaemonState:
@@ -76,6 +115,7 @@ class DaemonState:
         self.secret = secret
         self.lock = threading.Lock()
         self.jobs: dict[str, JobRecord] = {}
+        self.speed_limit_kbps = 0
         self.load_jobs()
 
     def _hydrate_from_dlstate(self, dl: RangeDownloader) -> None:
@@ -108,6 +148,11 @@ class DaemonState:
                     "total_size": dl.total_size,
                     "completed_bytes": dl.completed_bytes,
                     "error_message": dl.error_message,
+                    "referer": rec.referer,
+                    "sha256": dl.sha256,
+                    "expired": dl.expired,
+                    "auto_unpack": rec.auto_unpack,
+                    "unpack_status": rec.unpack_status,
                 })
         tmp = Path(f"{JOBS_FILE}.tmp")
         tmp.write_text(json.dumps(serialized, indent=2), encoding="utf-8")
@@ -141,7 +186,16 @@ class DaemonState:
                         dl.total_size = int(item.get("total_size") or 0)
                         dl.completed_bytes = int(item.get("completed_bytes") or 0)
                         self._hydrate_from_dlstate(dl)
-                    self.jobs[gid] = JobRecord(gid, dl)
+                    dl.sha256 = item.get("sha256", "")
+                    dl.expired = bool(item.get("expired", False))
+                    rec = JobRecord(
+                        gid,
+                        dl,
+                        referer=item.get("referer", ""),
+                        auto_unpack=bool(item.get("auto_unpack", False)),
+                    )
+                    rec.unpack_status = item.get("unpack_status", "")
+                    self.jobs[gid] = rec
                     known_paths.add(str(dl.final_path))
             except Exception:
                 pass
@@ -168,7 +222,16 @@ class DaemonState:
                     )
                     dl.status = "paused"
                     self._hydrate_from_dlstate(dl)
-                    self.jobs[gid] = JobRecord(gid, dl)
+                    dl.sha256 = item.get("sha256", "")
+                    dl.expired = bool(item.get("expired", False))
+                    rec = JobRecord(
+                        gid,
+                        dl,
+                        referer=item.get("referer", ""),
+                        auto_unpack=bool(item.get("auto_unpack", False)),
+                    )
+                    rec.unpack_status = item.get("unpack_status", "")
+                    self.jobs[gid] = rec
                     known_paths.add(str(final_path))
                 except Exception:
                     pass
@@ -178,7 +241,12 @@ class DaemonState:
 
     def _run_and_persist(self, rec: JobRecord) -> None:
         try:
-            rec.dl.run()
+            ok = rec.dl.run()
+            if ok and rec.auto_unpack:
+                try:
+                    rec.unpack_status = unpack_archive(rec.dl.final_path)
+                except Exception as exc:
+                    rec.unpack_status = f"Unpack failed: {exc}"
         finally:
             self.save_jobs()
 
@@ -190,6 +258,8 @@ class DaemonState:
         filename: str | None = None,
         concurrency: str | int = "auto",
         headers: dict[str, str] | None = None,
+        referer: str = "",
+        auto_unpack: bool = False,
     ) -> str:
         gid = secrets.token_hex(8)
         dl = RangeDownloader(
@@ -198,8 +268,9 @@ class DaemonState:
             filename=filename or None,
             concurrency=concurrency,
             headers=headers,
+            max_speed_kbps=self.speed_limit_kbps,
         )
-        rec = JobRecord(gid, dl)
+        rec = JobRecord(gid, dl, referer=referer, auto_unpack=auto_unpack)
         with self.lock:
             self.jobs[gid] = rec
         self.save_jobs()
@@ -208,18 +279,22 @@ class DaemonState:
         t.start()
         return gid
 
-    def resume_job(self, gid: str) -> bool:
+    def resume_job(self, gid: str, new_url: str | None = None, new_headers: dict[str, str] | None = None) -> bool:
         with self.lock:
             rec = self.jobs.get(gid)
             if not rec:
                 return False
             old = rec.dl
+            merged_headers = dict(old.headers)
+            if new_headers:
+                merged_headers.update(new_headers)
             new_dl = RangeDownloader(
-                url=old.url,
+                url=new_url or old.url,
                 dest_dir=old.dest_dir,
                 filename=old.requested_filename or old.filename,
                 concurrency="auto" if old.auto_mode else old.target_conns,
-                headers=old.headers,
+                headers=merged_headers,
+                max_speed_kbps=self.speed_limit_kbps,
             )
             self._hydrate_from_dlstate(new_dl)
             rec.dl = new_dl
@@ -294,6 +369,8 @@ def make_handler(state: DaemonState):
                     filename=body.get("filename"),
                     concurrency=body.get("concurrency") or "auto",
                     headers=body.get("headers") or {},
+                    referer=body.get("referer") or "",
+                    auto_unpack=bool(body.get("autoUnpack", False)),
                 )
                 self._send_json(200, {"ok": True, "gid": gid})
                 return
@@ -345,6 +422,55 @@ def make_handler(state: DaemonState):
                         if rec.dl.status in ("connecting", "downloading", "paused"):
                             rec.dl.set_concurrency(conc)
                 self._send_json(200, {"ok": True})
+                return
+
+            if self.path == "/speed_limit":
+                kbps = max(0, int(body.get("kbps") or 0))
+                state.speed_limit_kbps = kbps
+                with state.lock:
+                    for rec in state.jobs.values():
+                        rec.dl.set_speed_limit(kbps)
+                self._send_json(200, {"ok": True, "kbps": kbps})
+                return
+
+            if self.path.startswith("/swap_url/"):
+                gid = self.path.split("/swap_url/", 1)[1]
+                new_url = (body.get("url") or "").strip()
+                if not new_url:
+                    self._send_json(400, {"ok": False, "error": "Missing url"})
+                    return
+                ok = state.resume_job(gid, new_url=new_url, new_headers=body.get("headers") or {})
+                self._send_json(200 if ok else 404, {"ok": ok})
+                return
+
+            if self.path.startswith("/verify/"):
+                gid = self.path.split("/verify/", 1)[1]
+                with state.lock:
+                    rec = state.jobs.get(gid)
+                if not rec:
+                    self._send_json(404, {"ok": False, "error": "Not found"})
+                    return
+                digest = rec.dl.compute_sha256()
+                state.save_jobs()
+                self._send_json(200, {"ok": bool(digest), "sha256": digest})
+                return
+
+            if self.path.startswith("/unpack/"):
+                gid = self.path.split("/unpack/", 1)[1]
+                with state.lock:
+                    rec = state.jobs.get(gid)
+                if not rec:
+                    self._send_json(404, {"ok": False, "error": "Not found"})
+                    return
+                try:
+                    msg_txt = unpack_archive(rec.dl.final_path)
+                    rec.unpack_status = msg_txt
+                    state.save_jobs()
+                    self._send_json(200, {"ok": True, "message": msg_txt})
+                except Exception as exc:
+                    rec.unpack_status = f"Unpack failed: {exc}"
+                    state.save_jobs()
+                    self._send_json(400, {"ok": False, "error": str(exc)})
                 return
 
             self._send_json(404, {"ok": False, "error": "Unknown endpoint"})

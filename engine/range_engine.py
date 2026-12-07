@@ -6,6 +6,7 @@ stall recovery. Zero external dependencies (Python stdlib only).
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -182,6 +183,7 @@ class RangeDownloader:
         min_speed_kbps: int = 10,
         headers: dict[str, str] | None = None,
         max_auto_conns: int = 12,
+        max_speed_kbps: int = 0,
     ) -> None:
         self.url = url
         self.dest_dir = str(Path(dest_dir).expanduser().resolve())
@@ -190,9 +192,13 @@ class RangeDownloader:
         self.target_conns = 2 if self.auto_mode else max(1, int(concurrency))
         self.max_auto_conns = max_auto_conns
         self.min_speed_bps = max(0, min_speed_kbps) * 1024
+        self.max_speed_bps = max(0, max_speed_kbps) * 1024
         self.headers = dict(headers or {})
 
         self._lock = threading.Lock()
+        self._throttle_lock = threading.Lock()
+        self._throttle_tokens = 0.0
+        self._throttle_last = time.monotonic()
         self._stop_event = threading.Event()
         self._pause_event = threading.Event()  # set = paused
         self._segments: list[Segment] = []
@@ -201,6 +207,9 @@ class RangeDownloader:
         # Telemetry
         self.status = "connecting"  # connecting, downloading, paused, completed, error
         self.error_message = ""
+        self.expired = False
+        self.resume_reset_reason = ""
+        self.sha256 = ""
         self.total_size = 0
         self.completed_bytes = 0
         self.active_workers = 0
@@ -260,6 +269,8 @@ class RangeDownloader:
                     remaining = sum(s.remaining for s in self._segments)
                     self.completed_bytes = max(0, self.total_size - remaining)
                     return
+                else:
+                    self.resume_reset_reason = "Remote file changed (ETag/Last-Modified/Size mismatch); restarted cleanly"
             except Exception:
                 pass
 
@@ -329,6 +340,15 @@ class RangeDownloader:
                 try:
                     self._download_segment(seg, worker_id)
                 except Exception as exc:
+                    err_str = str(exc)
+                    if "HTTP 401" in err_str or "HTTP 403" in err_str or "HTTP 410" in err_str:
+                        with self._lock:
+                            self.expired = True
+                            self.error_message = f"Link expired ({err_str}) — click Refresh Link to resume"
+                            seg.active = False
+                        self._pause_event.set()
+                        self.status = "error"
+                        break
                     with self._lock:
                         self._errors_in_window += 1
                         seg.active = False
@@ -392,6 +412,7 @@ class RangeDownloader:
                             self.total_size = self.completed_bytes
 
                     os.pwrite(self._fd, data, write_offset)
+                    self._throttle(len(data))
 
                     now = time.monotonic()
                     win_bytes += len(data)
@@ -447,6 +468,41 @@ class RangeDownloader:
         if should_spawn:
             threading.Thread(target=self._spawn_missing_workers, daemon=True).start()
 
+    def _throttle(self, nbytes: int) -> None:
+        limit = self.max_speed_bps
+        if limit <= 0:
+            return
+        while not self._stop_event.is_set() and not self._pause_event.is_set():
+            with self._throttle_lock:
+                now = time.monotonic()
+                dt = now - self._throttle_last
+                self._throttle_last = now
+                self._throttle_tokens = min(float(limit), self._throttle_tokens + dt * limit)
+                if self._throttle_tokens >= nbytes:
+                    self._throttle_tokens -= nbytes
+                    return
+                wait_s = (nbytes - self._throttle_tokens) / limit
+            time.sleep(min(0.25, max(0.005, wait_s)))
+
+    def set_speed_limit(self, kbps: int) -> None:
+        self.max_speed_bps = max(0, int(kbps)) * 1024
+        with self._throttle_lock:
+            self._throttle_tokens = 0.0
+            self._throttle_last = time.monotonic()
+
+    def compute_sha256(self) -> str:
+        if not self.final_path.exists():
+            return ""
+        h = hashlib.sha256()
+        with open(self.final_path, "rb") as f:
+            while True:
+                buf = f.read(1024 * 1024)
+                if not buf:
+                    break
+                h.update(buf)
+        self.sha256 = h.hexdigest()
+        return self.sha256
+
     def pause(self) -> None:
         self._pause_event.set()
         self.status = "paused"
@@ -460,8 +516,11 @@ class RangeDownloader:
         try:
             info = probe_remote(self.url, headers=self.headers)
         except Exception as exc:
+            err_str = str(exc)
+            if "HTTP 401" in err_str or "HTTP 403" in err_str or "HTTP 410" in err_str:
+                self.expired = True
             self.status = "error"
-            self.error_message = str(exc)
+            self.error_message = err_str
             return False
 
         self._load_or_init_segments(info)
@@ -561,7 +620,9 @@ class RangeDownloader:
                 return True
 
             self._save_state()
-            if self._pause_event.is_set():
+            if self.expired:
+                self.status = "error"
+            elif self._pause_event.is_set():
                 self.status = "paused"
             return False
         finally:
