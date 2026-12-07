@@ -306,6 +306,8 @@ class DaemonState:
             merged_headers = dict(old.headers)
             if new_headers:
                 merged_headers.update(new_headers)
+                if new_headers.get("Referer"):
+                    rec.referer = new_headers["Referer"]
             new_dl = RangeDownloader(
                 url=new_url or old.url,
                 dest_dir=old.dest_dir,

@@ -297,8 +297,10 @@ class RangeDownloader:
             try:
                 saved = json.loads(self.state_path.read_text(encoding="utf-8"))
                 same_size = saved.get("total_size") == self.total_size
-                same_etag = (not self._etag) or (saved.get("etag") == self._etag)
-                same_mod = (not self._last_modified) or (saved.get("last_modified") == self._last_modified)
+                saved_etag = saved.get("etag") or ""
+                saved_mod = saved.get("last_modified") or ""
+                same_etag = (not self._etag) or (not saved_etag) or (saved_etag == self._etag)
+                same_mod = (not self._last_modified) or (not saved_mod) or (saved_mod == self._last_modified)
                 if same_size and same_etag and same_mod and saved.get("segments"):
                     self._segments = [
                         Segment(start=int(a), end=int(b), cursor=int(c))
