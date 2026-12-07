@@ -20,6 +20,9 @@ const els = {
   addForm: document.getElementById("addForm"),
   urlInput: document.getElementById("urlInput"),
   clearBtn: document.getElementById("clearBtn"),
+  swapBanner: document.getElementById("swapBanner"),
+  swapText: document.getElementById("swapText"),
+  cancelSwapBtn: document.getElementById("cancelSwapBtn"),
   downloadsList: document.getElementById("downloadsList")
 };
 
@@ -148,12 +151,27 @@ function renderDownloads(items) {
           ? "Opens source page in Chrome; next download swaps URL and resumes"
           : "Re-grab link from Chrome to resume existing .dlpart";
         refreshBtn.addEventListener("click", async () => {
-          await chrome.storage.local.set({
-            pendingSwap: { gid: item.gid, expiresAt: Date.now() + 5 * 60 * 1000 }
-          });
-          if (item.referer) {
-            await chrome.tabs.create({ url: item.referer });
+          let refererHost = "";
+          try {
+            if (item.referer) refererHost = new URL(item.referer).hostname;
+          } catch {
+            refererHost = "";
           }
+          let tabId = null;
+          if (item.referer) {
+            const tab = await chrome.tabs.create({ url: item.referer });
+            tabId = tab.id;
+          }
+          await chrome.storage.local.set({
+            pendingSwap: {
+              gid: item.gid,
+              filename: item.filename,
+              refererHost,
+              tabId,
+              expiresAt: Date.now() + 5 * 60 * 1000
+            }
+          });
+          await updateSwapBanner();
         });
         actions.appendChild(refreshBtn);
       }
@@ -234,7 +252,19 @@ function renderDownloads(items) {
   }
 }
 
+async function updateSwapBanner() {
+  const { pendingSwap } = await chrome.storage.local.get("pendingSwap");
+  if (pendingSwap && pendingSwap.gid && Date.now() < pendingSwap.expiresAt) {
+    els.swapText.textContent = `Waiting for refreshed link: ${pendingSwap.filename || pendingSwap.gid}`;
+    els.swapBanner.classList.remove("hidden");
+  } else {
+    if (pendingSwap) await chrome.storage.local.remove("pendingSwap");
+    els.swapBanner.classList.add("hidden");
+  }
+}
+
 async function refreshStatus() {
+  await updateSwapBanner();
   try {
     const resp = await sendHost({ action: "status" });
     if (resp && resp.ok) {
@@ -294,6 +324,11 @@ els.addForm.addEventListener("submit", async (e) => {
 els.clearBtn.addEventListener("click", async () => {
   await sendHost({ action: "clear_completed" });
   await refreshStatus();
+});
+
+els.cancelSwapBtn.addEventListener("click", async () => {
+  await chrome.storage.local.remove("pendingSwap");
+  await updateSwapBanner();
 });
 
 (async () => {

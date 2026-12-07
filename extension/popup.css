@@ -183,6 +183,22 @@ body {
   word-break: break-all;
 }
 
+.swap-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  background: rgba(251, 191, 36, 0.14);
+  border-bottom: 1px solid rgba(251, 191, 36, 0.35);
+  color: var(--warn);
+  font-size: 11px;
+}
+
+.swap-banner.hidden {
+  display: none;
+}
+
 .add-bar {
   display: flex;
   gap: 6px;

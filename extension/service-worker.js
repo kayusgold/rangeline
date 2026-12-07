@@ -28,30 +28,42 @@ async function sendToHost(payload) {
   return await chrome.runtime.sendNativeMessage(HOST_NAME, payload);
 }
 
-async function enqueueDownload({ url, filename, referer }) {
+async function enqueueDownload({ url, filename, referer, tabId }) {
   const settings = await getSettings();
   const cookies = await getCookieHeader(url);
 
-  // Check if we're waiting to swap an expired download's URL
+  // Only swap if this download matches the pendingRefresh target (same filename, tab, or referer host)
   const { pendingSwap } = await chrome.storage.local.get("pendingSwap");
   if (pendingSwap && pendingSwap.gid && Date.now() < pendingSwap.expiresAt) {
-    await chrome.storage.local.remove("pendingSwap");
-    const swapResp = await sendToHost({
-      action: "swap_url",
-      gid: pendingSwap.gid,
-      url,
-      cookies,
-      referer: referer || "",
-      userAgent: navigator.userAgent
-    });
-    if (swapResp && swapResp.ok) {
-      chrome.notifications.create({
-        type: "basic",
-        iconUrl: "icons/icon-128.png",
-        title: "dl Grabber",
-        message: `Refreshed link and resumed ${filename || "download"}`
+    let refHost = "";
+    try {
+      if (referer) refHost = new URL(referer).hostname;
+    } catch {
+      refHost = "";
+    }
+    const sameFile = Boolean(filename && pendingSwap.filename && filename === pendingSwap.filename);
+    const sameTab = Boolean(tabId && pendingSwap.tabId && tabId === pendingSwap.tabId);
+    const sameRef = Boolean(refHost && pendingSwap.refererHost && refHost === pendingSwap.refererHost);
+
+    if (sameFile || sameTab || sameRef) {
+      await chrome.storage.local.remove("pendingSwap");
+      const swapResp = await sendToHost({
+        action: "swap_url",
+        gid: pendingSwap.gid,
+        url,
+        cookies,
+        referer: referer || "",
+        userAgent: navigator.userAgent
       });
-      return swapResp;
+      if (swapResp && swapResp.ok) {
+        chrome.notifications.create({
+          type: "basic",
+          iconUrl: "icons/icon-128.png",
+          title: "dl Grabber",
+          message: `Refreshed link and resumed ${pendingSwap.filename || filename || "download"}`
+        });
+        return swapResp;
+      }
     }
   }
 
@@ -98,7 +110,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await enqueueDownload({
       url: info.linkUrl,
       filename: "",
-      referer: info.pageUrl || (tab && tab.url) || ""
+      referer: info.pageUrl || (tab && tab.url) || "",
+      tabId: tab && tab.id
     });
   } catch (err) {
     chrome.notifications.create({
