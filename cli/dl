@@ -1,0 +1,1168 @@
+#!/usr/bin/env python3
+"""
+dl - Resumable, multi-connection terminal downloader for macOS with a live TUI.
+Wraps aria2c (default, via JSON-RPC) or curl with automatic resume, macOS DNS fix,
+stall recovery, and caffeinate sleep prevention.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
+from pathlib import Path
+
+VERSION = "1.0.0"
+
+# ANSI helpers
+RESET = "\033[0m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
+CYAN = "\033[36m"
+BRIGHT_CYAN = "\033[96m"
+GREEN = "\033[32m"
+BRIGHT_GREEN = "\033[92m"
+YELLOW = "\033[33m"
+RED = "\033[31m"
+MAGENTA = "\033[35m"
+WHITE = "\033[97m"
+GRAY = "\033[90m"
+HIDE_CURSOR = "\033[?25l"
+SHOW_CURSOR = "\033[?25h"
+CLEAR_LINE = "\033[2K"
+
+SPARK_CHARS = "▁▂▃▄▅▆▇█"
+
+
+def supports_color() -> bool:
+    return sys.stdout.isatty() and os.environ.get("TERM", "") != "dumb"
+
+
+def c(text: str, code: str, enabled: bool = True) -> str:
+    return f"{code}{text}{RESET}" if enabled else text
+
+
+def format_bytes(num: float) -> str:
+    if num < 0:
+        return "0 B"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if num < 1024.0 or unit == "TB":
+            if unit == "B":
+                return f"{int(num)} B"
+            return f"{num:.2f} {unit}"
+        num /= 1024.0
+    return f"{num:.2f} TB"
+
+
+def format_speed(bps: float) -> str:
+    if bps <= 0:
+        return "0 B/s"
+    return f"{format_bytes(bps)}/s"
+
+
+def format_duration(seconds: float | None) -> str:
+    if seconds is None or seconds < 0 or seconds > 99 * 3600:
+        return "--:--"
+    total = int(seconds)
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    if h > 0:
+        return f"{h:d}h {m:02d}m {s:02d}s"
+    return f"{m:02d}m {s:02d}s"
+
+
+def truncate_middle(text: str, max_len: int) -> str:
+    if len(text) <= max_len:
+        return text
+    if max_len <= 5:
+        return text[:max_len]
+    keep = (max_len - 3) // 2
+    return f"{text[:keep]}...{text[-(max_len - 3 - keep):]}"
+
+
+def make_sparkline(samples: deque[float], width: int) -> str:
+    if not samples:
+        return " " * width
+    vals = list(samples)[-width:]
+    peak = max(vals) if vals else 0.0
+    if peak <= 0:
+        chars = SPARK_CHARS[0] * len(vals)
+    else:
+        chars = "".join(
+            SPARK_CHARS[min(len(SPARK_CHARS) - 1, int((v / peak) * (len(SPARK_CHARS) - 1)))]
+            for v in vals
+        )
+    if len(chars) < width:
+        chars = (" " * (width - len(chars))) + chars
+    return chars
+
+
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def rpc_call(port: int, secret: str, method: str, params: list | None = None) -> dict:
+    payload = {
+        "jsonrpc": "2.0",
+        "id": "dl",
+        "method": method,
+        "params": [f"token:{secret}"] + (params or []),
+    }
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/jsonrpc",
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with _NO_PROXY_OPENER.open(req, timeout=2.0) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def infer_filename_from_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    name = Path(urllib.parse.unquote(parsed.path)).name
+    if name and "." in name:
+        return name
+    return "download.bin"
+
+
+class TerminalUI:
+    def __init__(self, plain: bool = False) -> None:
+        self.plain = plain or not sys.stdout.isatty()
+        self.color = supports_color() and not self.plain
+        self.last_lines = 0
+        self.cursor_hidden = False
+
+    def __enter__(self) -> "TerminalUI":
+        if not self.plain:
+            sys.stdout.write(HIDE_CURSOR)
+            sys.stdout.flush()
+            self.cursor_hidden = True
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self.cursor_hidden:
+            sys.stdout.write(SHOW_CURSOR)
+            sys.stdout.flush()
+            self.cursor_hidden = False
+
+    def render(
+        self,
+        *,
+        filename: str,
+        dest_dir: str,
+        engine_label: str,
+        status: str,
+        status_tone: str,
+        completed: int,
+        total: int,
+        speed: float,
+        avg_speed: float,
+        peak_speed: float,
+        connections: int,
+        elapsed: float,
+        spark: deque[float],
+        caffeinate_on: bool,
+        note: str = "",
+    ) -> None:
+        if self.plain:
+            pct = (completed / total * 100.0) if total > 0 else 0.0
+            eta = format_duration((total - completed) / speed) if (total > 0 and speed > 0) else "--:--"
+            print(
+                f"[{status}] {filename} | {pct:5.1f}% | "
+                f"{format_bytes(completed)}/{format_bytes(total) if total > 0 else '?'} | "
+                f"{format_speed(speed)} | ETA {eta}",
+                flush=True,
+            )
+            return
+
+        term_w = shutil.get_terminal_size((80, 24)).columns
+        box_w = max(56, min(86, term_w - 2))
+        inner_w = box_w - 4  # "│ " + content + " │"
+
+        pct = (completed / total * 100.0) if total > 0 else 0.0
+        pct = min(100.0, max(0.0, pct))
+        eta_str = (
+            "00m 00s"
+            if (total > 0 and completed >= total)
+            else format_duration((total - completed) / speed if (total > 0 and speed > 0) else None)
+        )
+
+        tone_map = {
+            "active": BRIGHT_CYAN,
+            "ok": BRIGHT_GREEN,
+            "warn": YELLOW,
+            "err": RED,
+        }
+        status_color = tone_map.get(status_tone, WHITE)
+
+        # Progress bar
+        pct_label = f" {pct:5.1f}%"
+        bar_w = max(16, inner_w - len(pct_label))
+        if total > 0:
+            filled = int(round((pct / 100.0) * bar_w))
+            filled = max(0, min(bar_w, filled))
+            bar_color = BRIGHT_GREEN if status_tone == "ok" else BRIGHT_CYAN
+            bar = c("━" * filled, bar_color, self.color) + c("░" * (bar_w - filled), GRAY, self.color)
+        else:
+            # Indeterminate pulse
+            pos = int(elapsed * 4) % max(1, bar_w - 6)
+            bar_raw = "░" * pos + "━━━━━━" + "░" * max(0, bar_w - pos - 6)
+            bar = c(bar_raw[:bar_w], BRIGHT_CYAN, self.color)
+
+        # Sparkline
+        spark_w = min(28, max(12, inner_w - 18))
+        spark_str = make_sparkline(spark, spark_w)
+
+        def pad_line(raw_text: str, visible_len: int) -> str:
+            pad = max(0, inner_w - visible_len)
+            return f"{c('│', GRAY, self.color)} {raw_text}{' ' * pad} {c('│', GRAY, self.color)}"
+
+        # Build rows
+        top_border = c(f"╭{'─' * (box_w - 2)}╮", GRAY, self.color)
+        sep_border = c(f"├{'─' * (box_w - 2)}┤", GRAY, self.color)
+        bot_border = c(f"╰{'─' * (box_w - 2)}╯", GRAY, self.color)
+
+        title_left = f"dl v{VERSION} · {engine_label}"
+        if caffeinate_on:
+            title_left += " · awake"
+        status_badge = f"● {status}"
+        gap = max(1, inner_w - len(title_left) - len(status_badge))
+        header_vis = len(title_left) + gap + len(status_badge)
+        header_colored = (
+            c(f"dl v{VERSION}", BOLD + WHITE, self.color)
+            + c(f" · {engine_label}", DIM, self.color)
+            + (c(" · awake", DIM, self.color) if caffeinate_on else "")
+            + (" " * gap)
+            + c(status_badge, BOLD + status_color, self.color)
+        )
+
+        file_label = "File : "
+        file_val = truncate_middle(filename, inner_w - len(file_label))
+        file_colored = c(file_label, GRAY, self.color) + c(file_val, BOLD + WHITE, self.color)
+
+        dir_label = "Save : "
+        dir_val = truncate_middle(dest_dir, inner_w - len(dir_label))
+        dir_colored = c(dir_label, GRAY, self.color) + c(dir_val, DIM, self.color)
+
+        size_total_str = format_bytes(total) if total > 0 else "Unknown size"
+        size_line_plain = f"{format_bytes(completed)} / {size_total_str}"
+        conns_plain = f"Conns: {connections}"
+        size_gap = max(1, inner_w - len(size_line_plain) - len(conns_plain))
+        size_colored = (
+            c(format_bytes(completed), BOLD + WHITE, self.color)
+            + c(f" / {size_total_str}", GRAY, self.color)
+            + (" " * size_gap)
+            + c("Conns: ", GRAY, self.color)
+            + c(str(connections), WHITE, self.color)
+        )
+
+        bar_colored = bar + c(pct_label, BOLD + WHITE, self.color)
+
+        col1 = f"Speed: {format_speed(speed):<13}"
+        col2 = f"Avg: {format_speed(avg_speed):<13}"
+        col3 = f"Peak: {format_speed(peak_speed)}"
+        stats1_plain = f"{col1} {col2} {col3}"
+        if len(stats1_plain) > inner_w:
+            stats1_plain = f"Speed: {format_speed(speed)}  Avg: {format_speed(avg_speed)}"
+            stats1_colored = (
+                c("Speed: ", GRAY, self.color)
+                + c(format_speed(speed), BRIGHT_CYAN, self.color)
+                + "  "
+                + c("Avg: ", GRAY, self.color)
+                + c(format_speed(avg_speed), WHITE, self.color)
+            )
+        else:
+            stats1_colored = (
+                c("Speed: ", GRAY, self.color)
+                + c(f"{format_speed(speed):<13}", BRIGHT_CYAN, self.color)
+                + " "
+                + c("Avg: ", GRAY, self.color)
+                + c(f"{format_speed(avg_speed):<13}", WHITE, self.color)
+                + " "
+                + c("Peak: ", GRAY, self.color)
+                + c(format_speed(peak_speed), WHITE, self.color)
+            )
+
+        t_col1 = f"ETA:   {eta_str:<13}"
+        t_col2 = f"Elapsed: {format_duration(elapsed)}"
+        stats2_plain = f"{t_col1} {t_col2}"
+        stats2_colored = (
+            c("ETA:   ", GRAY, self.color)
+            + c(f"{eta_str:<13}", WHITE, self.color)
+            + " "
+            + c("Elapsed: ", GRAY, self.color)
+            + c(format_duration(elapsed), WHITE, self.color)
+        )
+
+        trend_label = "Trend: "
+        trend_plain = f"{trend_label}{spark_str}"
+        trend_colored = c(trend_label, GRAY, self.color) + c(spark_str, CYAN, self.color)
+
+        footer_text = note if note else "Auto-resume: ON · Press Ctrl+C to pause & save progress"
+        footer_text = truncate_middle(footer_text, inner_w)
+        footer_colored = c(footer_text, DIM, self.color)
+
+        lines = [
+            top_border,
+            pad_line(header_colored, header_vis),
+            sep_border,
+            pad_line(file_colored, len(file_label) + len(file_val)),
+            pad_line(dir_colored, len(dir_label) + len(dir_val)),
+            pad_line("", 0),
+            pad_line(bar_colored, bar_w + len(pct_label)),
+            pad_line(size_colored, len(size_line_plain) + size_gap + len(conns_plain)),
+            sep_border,
+            pad_line(stats1_colored, len(stats1_plain)),
+            pad_line(stats2_colored, len(stats2_plain)),
+            pad_line(trend_colored, len(trend_plain)),
+            sep_border,
+            pad_line(footer_colored, len(footer_text)),
+            bot_border,
+        ]
+
+        out = []
+        if self.last_lines > 0:
+            out.append(f"\033[{self.last_lines}A")
+        for line in lines:
+            out.append(f"{CLEAR_LINE}{line}\n")
+        sys.stdout.write("".join(out))
+        sys.stdout.flush()
+        self.last_lines = len(lines)
+
+
+def run_aria2(args: argparse.Namespace) -> int:
+    aria2_bin = shutil.which("aria2c")
+    if not aria2_bin:
+        print("Error: aria2c not found. Install with: brew install aria2", file=sys.stderr)
+        return 1
+
+    dest_dir = str(Path(args.dir).expanduser().resolve())
+    os.makedirs(dest_dir, exist_ok=True)
+
+    port = find_free_port()
+    secret = secrets.token_hex(12)
+
+    cmd = []
+    caffeinate_on = not args.no_sleep_prevent and shutil.which("caffeinate") is not None
+    if caffeinate_on:
+        cmd.extend(["caffeinate", "-i"])
+
+    auto_conc = str(args.concurrency).lower() == "auto"
+    tiers = [2, 4, 8, 12, 16]
+    tier_idx = 1  # start at 4x in auto mode
+    current_conc = tiers[tier_idx] if auto_conc else int(args.concurrency)
+    split_count = 16 if auto_conc else current_conc
+
+    cmd.extend([
+        aria2_bin,
+        "--enable-rpc=true",
+        "--rpc-listen-all=false",
+        f"--rpc-listen-port={port}",
+        f"--rpc-secret={secret}",
+        "--continue=true",
+        "--async-dns=false",
+        "--disable-ipv6=true",
+        "--content-disposition-default-utf8=true",
+        f"--max-connection-per-server={current_conc}",
+        f"--split={split_count}",
+        f"--min-split-size={args.split_size}",
+        f"--max-tries={args.retries}",
+        f"--retry-wait={args.retry_wait}",
+        "--connect-timeout=15",
+        "--timeout=30",
+        "--auto-file-renaming=false",
+        "--allow-overwrite=false",
+        "--console-log-level=error",
+        "--quiet=true",
+        f"--dir={dest_dir}",
+    ])
+
+    if args.min_speed > 0:
+        cmd.append(f"--lowest-speed-limit={args.min_speed}K")
+    if args.output:
+        cmd.append(f"--out={args.output}")
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    # Wait briefly for RPC server to come up
+    rpc_ready = False
+    for _ in range(40):
+        if proc.poll() is not None:
+            err = proc.stderr.read().strip() if proc.stderr else ""
+            print(f"Error: aria2c exited early ({proc.returncode}): {err}", file=sys.stderr)
+            return proc.returncode or 1
+        try:
+            rpc_call(port, secret, "aria2.getVersion")
+            rpc_ready = True
+            break
+        except Exception:
+            time.sleep(0.1)
+
+    if not rpc_ready:
+        proc.terminate()
+        print("Error: Timed out waiting for aria2c RPC server.", file=sys.stderr)
+        return 1
+
+    resolved_name = args.output
+    if not resolved_name:
+        _, remote_name = probe_remote_info(args.url)
+        if remote_name:
+            resolved_name = remote_name
+
+    try:
+        uri_opts: dict[str, str] = {}
+        if resolved_name:
+            uri_opts["out"] = resolved_name
+        res = rpc_call(port, secret, "aria2.addUri", [[args.url], uri_opts])
+        gid = res["result"]
+    except Exception as exc:
+        proc.terminate()
+        print(f"Error: Failed to queue download: {exc}", file=sys.stderr)
+        return 1
+
+    start_time = time.monotonic()
+    spark: deque[float] = deque(maxlen=40)
+    peak_speed = 0.0
+    baseline_bytes: int | None = None
+    display_name = resolved_name or infer_filename_from_url(args.url)
+    engine_label = f"aria2c · auto ({current_conc}x)" if auto_conc else f"aria2c · {current_conc}x"
+
+    # Auto-concurrency state
+    window_start = start_time
+    window_speeds: list[float] = []
+    prev_window_avg: float | None = None
+    last_step_dir = 0  # +1 = stepped up, -1 = stepped down
+    max_tier_idx = len(tiers) - 1
+
+    exit_code = 0
+    interrupted = False
+
+    def handle_sigint(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+
+    old_sigint = signal.signal(signal.SIGINT, handle_sigint)
+
+    try:
+        with TerminalUI(plain=args.plain) as ui:
+            while True:
+                if interrupted:
+                    try:
+                        rpc_call(port, secret, "aria2.forceShutdown")
+                    except Exception:
+                        proc.terminate()
+                    ui.render(
+                        filename=display_name,
+                        dest_dir=dest_dir,
+                        engine_label=engine_label,
+                        status="Paused",
+                        status_tone="warn",
+                        completed=completed if "completed" in locals() else 0,
+                        total=total if "total" in locals() else 0,
+                        speed=0.0,
+                        avg_speed=avg_speed if "avg_speed" in locals() else 0.0,
+                        peak_speed=peak_speed,
+                        connections=0,
+                        elapsed=time.monotonic() - start_time,
+                        spark=spark,
+                        caffeinate_on=caffeinate_on,
+                        note="Paused cleanly — re-run the same command to resume",
+                    )
+                    exit_code = 130
+                    break
+
+                try:
+                    status_resp = rpc_call(port, secret, "aria2.tellStatus", [gid])
+                    info = status_resp["result"]
+                except Exception:
+                    if proc.poll() is not None:
+                        exit_code = proc.returncode or 1
+                        break
+                    time.sleep(0.25)
+                    continue
+
+                state = info.get("status", "waiting")
+                completed = int(info.get("completedLength", 0))
+                total = int(info.get("totalLength", 0))
+                speed = float(info.get("downloadSpeed", 0))
+                conns = int(info.get("connections", 0))
+                files = info.get("files") or []
+                if files and files[0].get("path"):
+                    display_name = Path(files[0]["path"]).name
+
+                if baseline_bytes is None and completed > 0:
+                    baseline_bytes = completed
+
+                elapsed = max(0.01, time.monotonic() - start_time)
+                session_bytes = max(0, completed - (baseline_bytes or 0))
+                avg_speed = session_bytes / elapsed
+                if speed > peak_speed:
+                    peak_speed = speed
+                spark.append(speed)
+
+                if state == "complete":
+                    ui.render(
+                        filename=display_name,
+                        dest_dir=dest_dir,
+                        engine_label=engine_label,
+                        status="Completed",
+                        status_tone="ok",
+                        completed=completed,
+                        total=total or completed,
+                        speed=0.0,
+                        avg_speed=avg_speed,
+                        peak_speed=peak_speed,
+                        connections=0,
+                        elapsed=elapsed,
+                        spark=spark,
+                        caffeinate_on=caffeinate_on,
+                        note=f"Saved to {Path(dest_dir) / display_name}",
+                    )
+                    try:
+                        rpc_call(port, secret, "aria2.shutdown")
+                    except Exception:
+                        pass
+                    exit_code = 0
+                    break
+
+                if state == "error":
+                    err_code = info.get("errorCode", "?")
+                    err_msg = info.get("errorMessage") or f"aria2 error code {err_code}"
+                    ui.render(
+                        filename=display_name,
+                        dest_dir=dest_dir,
+                        engine_label=engine_label,
+                        status=f"Error ({err_code})",
+                        status_tone="err",
+                        completed=completed,
+                        total=total,
+                        speed=0.0,
+                        avg_speed=avg_speed,
+                        peak_speed=peak_speed,
+                        connections=0,
+                        elapsed=elapsed,
+                        spark=spark,
+                        caffeinate_on=caffeinate_on,
+                        note=f"{err_msg} — re-run to resume",
+                    )
+                    try:
+                        rpc_call(port, secret, "aria2.shutdown")
+                    except Exception:
+                        pass
+                    exit_code = 1
+                    break
+
+                if state == "waiting":
+                    label, tone = "Connecting", "warn"
+                elif speed == 0 and elapsed > 3:
+                    label, tone = "Retrying / Stalled", "warn"
+                else:
+                    label, tone = "Downloading", "active"
+
+                # Dynamic IDM-style auto-concurrency tuning
+                if auto_conc and state == "active":
+                    window_speeds.append(speed)
+                    now_t = time.monotonic()
+                    if now_t - window_start >= 12.0 and len(window_speeds) >= 10:
+                        win_avg = sum(window_speeds) / len(window_speeds)
+                        new_idx = tier_idx
+                        if last_step_dir == 1 and prev_window_avg and win_avg < prev_window_avg * 0.85:
+                            # Stepping up hurt throughput; revert and cap here
+                            new_idx = max(0, tier_idx - 1)
+                            max_tier_idx = new_idx
+                            last_step_dir = -1
+                        elif conns < current_conc and win_avg < 50 * 1024 and tier_idx > 0:
+                            # Server dropping/stalling connections; ease off
+                            new_idx = tier_idx - 1
+                            last_step_dir = -1
+                        elif tier_idx < max_tier_idx and conns >= current_conc and (
+                            prev_window_avg is None or win_avg > prev_window_avg * 1.10
+                        ):
+                            # Connections saturated and speed still scaling; step up
+                            new_idx = tier_idx + 1
+                            last_step_dir = 1
+                        else:
+                            last_step_dir = 0
+
+                        if new_idx != tier_idx:
+                            tier_idx = new_idx
+                            current_conc = tiers[tier_idx]
+                            try:
+                                rpc_call(port, secret, "aria2.changeOption", [gid, {"max-connection-per-server": str(current_conc)}])
+                                engine_label = f"aria2c · auto ({current_conc}x)"
+                            except Exception:
+                                pass
+
+                        prev_window_avg = win_avg
+                        window_speeds.clear()
+                        window_start = now_t
+
+                ui.render(
+                    filename=display_name,
+                    dest_dir=dest_dir,
+                    engine_label=engine_label,
+                    status=label,
+                    status_tone=tone,
+                    completed=completed,
+                    total=total,
+                    speed=speed,
+                    avg_speed=avg_speed,
+                    peak_speed=peak_speed,
+                    connections=conns,
+                    elapsed=elapsed,
+                    spark=spark,
+                    caffeinate_on=caffeinate_on,
+                )
+                time.sleep(0.25 if not args.plain else 1.0)
+    finally:
+        signal.signal(signal.SIGINT, old_sigint)
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    return exit_code
+
+
+def probe_remote_info(url: str) -> tuple[int, str | None]:
+    """Quick Range 0-0 probe with curl to get total size & filename for curl engine."""
+    try:
+        out = subprocess.check_output(
+            ["curl", "-sL", "-D", "-", "-o", "/dev/null", "-r", "0-0", "--max-time", "10", url],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return 0, None
+
+    total = 0
+    filename = None
+    for line in out.splitlines():
+        low = line.lower()
+        if low.startswith("content-range:"):
+            # e.g. content-range: bytes 0-0/7314595177
+            if "/" in line:
+                tail = line.split("/")[-1].strip()
+                if tail.isdigit():
+                    total = int(tail)
+        elif low.startswith("content-length:") and total == 0:
+            val = line.split(":", 1)[1].strip()
+            if val.isdigit():
+                total = int(val)
+        elif low.startswith("content-disposition:") and "filename=" in low:
+            part = line.split("filename=", 1)[1].strip().strip('"; ')
+            if part:
+                filename = part
+    return total, filename
+
+
+def run_curl(args: argparse.Namespace) -> int:
+    curl_bin = shutil.which("curl")
+    if not curl_bin:
+        print("Error: curl not found.", file=sys.stderr)
+        return 1
+
+    dest_dir = str(Path(args.dir).expanduser().resolve())
+    os.makedirs(dest_dir, exist_ok=True)
+
+    total_size, remote_name = probe_remote_info(args.url)
+    filename = args.output or remote_name or infer_filename_from_url(args.url)
+    out_path = Path(dest_dir) / filename
+
+    cmd = []
+    caffeinate_on = not args.no_sleep_prevent and shutil.which("caffeinate") is not None
+    if caffeinate_on:
+        cmd.extend(["caffeinate", "-i"])
+
+    retries = 999999 if args.retries == 0 else args.retries
+    cmd.extend([
+        curl_bin,
+        "-sS",
+        "-L",
+        "-C", "-",
+        "--retry", str(retries),
+        "--retry-delay", str(args.retry_wait),
+        "--connect-timeout", "15",
+        "-o", str(out_path),
+        args.url,
+    ])
+    if args.min_speed > 0:
+        cmd.extend(["--speed-limit", str(args.min_speed * 1024), "--speed-time", "30"])
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+
+    start_time = time.monotonic()
+    last_time = start_time
+    last_size = out_path.stat().st_size if out_path.exists() else 0
+    initial_size = last_size
+    peak_speed = 0.0
+    spark: deque[float] = deque(maxlen=40)
+    interrupted = False
+
+    def handle_sigint(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+
+    old_sigint = signal.signal(signal.SIGINT, handle_sigint)
+    exit_code = 0
+
+    try:
+        with TerminalUI(plain=args.plain) as ui:
+            while True:
+                now = time.monotonic()
+                cur_size = out_path.stat().st_size if out_path.exists() else 0
+                dt = max(0.01, now - last_time)
+                inst_speed = max(0.0, (cur_size - last_size) / dt)
+                elapsed = max(0.01, now - start_time)
+                avg_speed = max(0.0, (cur_size - initial_size) / elapsed)
+                if inst_speed > peak_speed:
+                    peak_speed = inst_speed
+                spark.append(inst_speed)
+                last_time = now
+                last_size = cur_size
+
+                if interrupted:
+                    proc.terminate()
+                    ui.render(
+                        filename=filename,
+                        dest_dir=dest_dir,
+                        engine_label="curl · 1x",
+                        status="Paused",
+                        status_tone="warn",
+                        completed=cur_size,
+                        total=total_size,
+                        speed=0.0,
+                        avg_speed=avg_speed,
+                        peak_speed=peak_speed,
+                        connections=0,
+                        elapsed=elapsed,
+                        spark=spark,
+                        caffeinate_on=caffeinate_on,
+                        note="Paused cleanly — re-run the same command to resume",
+                    )
+                    exit_code = 130
+                    break
+
+                rc = proc.poll()
+                if rc is not None:
+                    if rc == 0:
+                        ui.render(
+                            filename=filename,
+                            dest_dir=dest_dir,
+                            engine_label="curl · 1x",
+                            status="Completed",
+                            status_tone="ok",
+                            completed=cur_size,
+                            total=total_size or cur_size,
+                            speed=0.0,
+                            avg_speed=avg_speed,
+                            peak_speed=peak_speed,
+                            connections=0,
+                            elapsed=elapsed,
+                            spark=spark,
+                            caffeinate_on=caffeinate_on,
+                            note=f"Saved to {out_path}",
+                        )
+                        exit_code = 0
+                    else:
+                        err = proc.stderr.read().strip() if proc.stderr else f"curl exited {rc}"
+                        ui.render(
+                            filename=filename,
+                            dest_dir=dest_dir,
+                            engine_label="curl · 1x",
+                            status=f"Error ({rc})",
+                            status_tone="err",
+                            completed=cur_size,
+                            total=total_size,
+                            speed=0.0,
+                            avg_speed=avg_speed,
+                            peak_speed=peak_speed,
+                            connections=0,
+                            elapsed=elapsed,
+                            spark=spark,
+                            caffeinate_on=caffeinate_on,
+                            note=f"{err} — re-run to resume",
+                        )
+                        exit_code = rc
+                    break
+
+                ui.render(
+                    filename=filename,
+                    dest_dir=dest_dir,
+                    engine_label="curl · 1x",
+                    status="Downloading" if inst_speed > 0 else "Connecting",
+                    status_tone="active" if inst_speed > 0 else "warn",
+                    completed=cur_size,
+                    total=total_size,
+                    speed=inst_speed,
+                    avg_speed=avg_speed,
+                    peak_speed=peak_speed,
+                    connections=1,
+                    elapsed=elapsed,
+                    spark=spark,
+                    caffeinate_on=caffeinate_on,
+                )
+                time.sleep(0.5 if not args.plain else 1.0)
+    finally:
+        signal.signal(signal.SIGINT, old_sigint)
+        if proc.poll() is None:
+            proc.terminate()
+
+    return exit_code
+
+
+def _ask(prompt: str, default: str | None = None, color: bool = True) -> str:
+    suffix = f" {c(f'[{default}]', DIM, color)}" if default is not None else ""
+    try:
+        ans = input(f"{c('?', BRIGHT_CYAN, color)} {c(prompt, BOLD + WHITE, color)}{suffix}: ").strip()
+    except EOFError:
+        return default or ""
+    return ans if ans else (default or "")
+
+
+def _ask_int(prompt: str, default: int, minimum: int = 0, color: bool = True) -> int:
+    while True:
+        raw = _ask(prompt, str(default), color=color)
+        try:
+            val = int(raw)
+            if val >= minimum:
+                return val
+            print(c(f"  Please enter a number >= {minimum}.", RED, color))
+        except ValueError:
+            print(c("  Please enter a valid integer.", RED, color))
+
+
+def _ask_yes_no(prompt: str, default: bool = True, color: bool = True) -> bool:
+    hint = "Y/n" if default else "y/N"
+    while True:
+        raw = _ask(prompt, hint, color=color).lower()
+        if raw in (hint.lower(), ""):
+            return default
+        if raw in ("y", "yes"):
+            return True
+        if raw in ("n", "no"):
+            return False
+        print(c("  Please answer y or n.", RED, color))
+
+
+def prompt_interactive(args: argparse.Namespace) -> bool:
+    color = supports_color()
+    print()
+    print(c(f"╭─ dl v{VERSION} · Interactive Setup ─╮", BRIGHT_CYAN, color))
+    print(c("  Press Enter to accept defaults.", DIM, color))
+    print()
+
+    # 1. URL
+    url = (args.url or "").strip().strip("'\"")
+    while not url:
+        url = _ask("Download URL", color=color).strip().strip("'\"")
+        if not url:
+            print(c("  URL cannot be empty.", RED, color))
+    args.url = url
+
+    # 2. Destination directory (defaults to current working directory)
+    cwd = os.getcwd()
+    default_dir = cwd if args.dir == "." else args.dir
+    dest = _ask("Destination folder", default_dir, color=color)
+    args.dir = dest
+
+    # 3. Output filename
+    default_out = args.output or "auto-detect"
+    out = _ask("Output filename", default_out, color=color)
+    args.output = None if out == "auto-detect" else out
+
+    # 4. Engine
+    while True:
+        eng = _ask("Engine (aria2 / curl)", args.engine, color=color).lower()
+        if eng in ("aria2", "curl"):
+            args.engine = eng
+            break
+        print(c("  Choose 'aria2' or 'curl'.", RED, color))
+
+    # 5. Concurrency (for aria2)
+    if args.engine == "aria2":
+        while True:
+            raw_c = _ask("Concurrency (number or 'auto')", str(args.concurrency), color=color).lower()
+            if raw_c == "auto":
+                args.concurrency = "auto"
+                break
+            try:
+                if int(raw_c) >= 1:
+                    args.concurrency = raw_c
+                    break
+            except ValueError:
+                pass
+            print(c("  Enter 'auto' or an integer >= 1.", RED, color))
+
+    # 6. Min speed threshold
+    args.min_speed = _ask_int("Min speed before retry (KB/s, 0 = off)", args.min_speed, minimum=0, color=color)
+
+    # 7. Prevent sleep
+    keep_awake = _ask_yes_no("Keep Mac awake during download (caffeinate)?", default=not args.no_sleep_prevent, color=color)
+    args.no_sleep_prevent = not keep_awake
+
+    # Show equivalent CLI command
+    parts = ["dl"]
+    if args.engine != "aria2":
+        parts.extend(["--engine", args.engine])
+    elif str(args.concurrency).lower() != "auto":
+        parts.extend(["-c", str(args.concurrency)])
+    if args.dir != ".":
+        parts.extend(["-d", args.dir])
+    if args.output:
+        parts.extend(["-o", args.output])
+    if args.min_speed != 10:
+        parts.extend(["--min-speed", str(args.min_speed)])
+    if args.no_sleep_prevent:
+        parts.append("--no-sleep-prevent")
+    parts.append(args.url)
+    equiv = " ".join(shlex.quote(p) for p in parts)
+
+    print()
+    print(c("Equivalent command (save to re-run/resume):", DIM, color))
+    print(f"  {c(equiv, CYAN, color)}")
+    print()
+
+    return _ask_yes_no("Start download?", default=True, color=color)
+
+
+def run_attach(args: argparse.Namespace) -> int:
+    """Attach the live Terminal TUI to an existing background dl-grabber download."""
+    daemon_file = Path.home() / ".local" / "share" / "dl-grabber" / "daemon.json"
+    if not daemon_file.exists():
+        print("Error: No background dl-grabber daemon found.", file=sys.stderr)
+        return 1
+
+    try:
+        state_data = json.loads(daemon_file.read_text(encoding="utf-8"))
+        port = int(state_data["port"])
+        secret = state_data["secret"]
+        rpc_call(port, secret, "aria2.getVersion")
+    except Exception as exc:
+        print(f"Error: Could not connect to background daemon: {exc}", file=sys.stderr)
+        return 1
+
+    gid = args.attach
+    start_time = time.monotonic()
+    spark: deque[float] = deque(maxlen=40)
+    peak_speed = 0.0
+    baseline_bytes: int | None = None
+    display_name = gid
+    dest_dir = str(Path.home() / "Downloads")
+    interrupted = False
+
+    def handle_sigint(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+
+    old_sigint = signal.signal(signal.SIGINT, handle_sigint)
+    exit_code = 0
+
+    try:
+        with TerminalUI(plain=args.plain) as ui:
+            while True:
+                if interrupted:
+                    ui.render(
+                        filename=display_name,
+                        dest_dir=dest_dir,
+                        engine_label="aria2c · attached",
+                        status="Detached",
+                        status_tone="warn",
+                        completed=completed if "completed" in locals() else 0,
+                        total=total if "total" in locals() else 0,
+                        speed=0.0,
+                        avg_speed=avg_speed if "avg_speed" in locals() else 0.0,
+                        peak_speed=peak_speed,
+                        connections=0,
+                        elapsed=time.monotonic() - start_time,
+                        spark=spark,
+                        caffeinate_on=False,
+                        note="Detached — download continues in background (Chrome dl Grabber)",
+                    )
+                    exit_code = 0
+                    break
+
+                try:
+                    info = rpc_call(port, secret, "aria2.tellStatus", [gid])["result"]
+                except Exception as exc:
+                    print(f"Error: Download {gid} not found ({exc}).", file=sys.stderr)
+                    exit_code = 1
+                    break
+
+                state = info.get("status", "waiting")
+                completed = int(info.get("completedLength", 0))
+                total = int(info.get("totalLength", 0))
+                speed = float(info.get("downloadSpeed", 0))
+                conns = int(info.get("connections", 0))
+                files = info.get("files") or []
+                if files and files[0].get("path"):
+                    p = Path(files[0]["path"])
+                    display_name = p.name
+                    dest_dir = str(p.parent)
+
+                if baseline_bytes is None:
+                    baseline_bytes = completed
+
+                elapsed = max(0.01, time.monotonic() - start_time)
+                avg_speed = max(0, completed - baseline_bytes) / elapsed
+                if speed > peak_speed:
+                    peak_speed = speed
+                spark.append(speed)
+
+                if state == "complete":
+                    ui.render(
+                        filename=display_name,
+                        dest_dir=dest_dir,
+                        engine_label="aria2c · attached",
+                        status="Completed",
+                        status_tone="ok",
+                        completed=completed,
+                        total=total or completed,
+                        speed=0.0,
+                        avg_speed=avg_speed,
+                        peak_speed=peak_speed,
+                        connections=0,
+                        elapsed=elapsed,
+                        spark=spark,
+                        caffeinate_on=False,
+                        note=f"Saved to {Path(dest_dir) / display_name}",
+                    )
+                    exit_code = 0
+                    break
+
+                if state == "error":
+                    err_code = info.get("errorCode", "?")
+                    err_msg = info.get("errorMessage") or f"aria2 error code {err_code}"
+                    ui.render(
+                        filename=display_name,
+                        dest_dir=dest_dir,
+                        engine_label="aria2c · attached",
+                        status=f"Error ({err_code})",
+                        status_tone="err",
+                        completed=completed,
+                        total=total,
+                        speed=0.0,
+                        avg_speed=avg_speed,
+                        peak_speed=peak_speed,
+                        connections=0,
+                        elapsed=elapsed,
+                        spark=spark,
+                        caffeinate_on=False,
+                        note=err_msg,
+                    )
+                    exit_code = 1
+                    break
+
+                if state == "paused":
+                    label, tone = "Paused", "warn"
+                elif state == "waiting":
+                    label, tone = "Connecting", "warn"
+                elif speed == 0 and elapsed > 3:
+                    label, tone = "Retrying / Stalled", "warn"
+                else:
+                    label, tone = "Downloading", "active"
+
+                ui.render(
+                    filename=display_name,
+                    dest_dir=dest_dir,
+                    engine_label="aria2c · attached",
+                    status=label,
+                    status_tone=tone,
+                    completed=completed,
+                    total=total,
+                    speed=speed,
+                    avg_speed=avg_speed,
+                    peak_speed=peak_speed,
+                    connections=conns,
+                    elapsed=elapsed,
+                    spark=spark,
+                    caffeinate_on=False,
+                    note="Attached to Chrome dl Grabber · Ctrl+C detaches without stopping",
+                )
+                time.sleep(0.25 if not args.plain else 1.0)
+    finally:
+        signal.signal(signal.SIGINT, old_sigint)
+
+    return exit_code
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dl",
+        description="Resumable multi-connection downloader with live terminal UI.",
+    )
+    parser.add_argument("url", nargs="?", help="URL to download (omit or use -i for interactive mode)")
+    parser.add_argument("-i", "--interactive", action="store_true", help="Prompt interactively for URL and options")
+    parser.add_argument("--attach", metavar="GID", help="Attach Terminal TUI to an active background download GID")
+    parser.add_argument("-o", "--output", help="Output filename (auto-detected if omitted)")
+    parser.add_argument("-d", "--dir", default=".", help="Destination directory (default: current directory)")
+    parser.add_argument("-c", "--concurrency", default="auto", help="Parallel connections: integer or 'auto' (default: auto)")
+    parser.add_argument("--min-speed", type=int, default=10, help="Min speed in KB/s before retrying (default: 10, 0=off)")
+    parser.add_argument("--retries", type=int, default=0, help="Max retries, 0 = unlimited (default: 0)")
+    parser.add_argument("--retry-wait", type=int, default=5, help="Seconds between retries (default: 5)")
+    parser.add_argument("--split-size", default="10M", help="Minimum split size for aria2 (default: 10M)")
+    parser.add_argument("--engine", choices=("aria2", "curl"), default="aria2", help="Download engine (default: aria2)")
+    parser.add_argument("--no-sleep-prevent", action="store_true", help="Do not run caffeinate to keep Mac awake")
+    parser.add_argument("--plain", action="store_true", help="Plain text output (no TUI)")
+    parser.add_argument("-v", "--version", action="version", version=f"%(prog)s {VERSION}")
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+
+    if args.attach:
+        return run_attach(args)
+
+    if args.interactive or args.url is None:
+        if not args.interactive and not sys.stdin.isatty():
+            parser.print_help()
+            return 2
+        try:
+            if not prompt_interactive(args):
+                print("Cancelled.")
+                return 0
+        except KeyboardInterrupt:
+            print("\nCancelled.")
+            return 130
+
+    if str(args.concurrency).lower() != "auto":
+        try:
+            if int(args.concurrency) < 1:
+                parser.error("--concurrency must be >= 1 or 'auto'")
+        except ValueError:
+            parser.error("--concurrency must be an integer >= 1 or 'auto'")
+    if args.engine == "curl":
+        return run_curl(args)
+    return run_aria2(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

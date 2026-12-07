@@ -1,0 +1,206 @@
+const HOST_NAME = "com.kayusgold.dl_grabber";
+
+const DEFAULT_SETTINGS = {
+  autoIntercept: true,
+  minSizeMB: 10,
+  concurrency: 4,
+  downloadDir: "~/Downloads"
+};
+
+const els = {
+  hostStatus: document.getElementById("hostStatus"),
+  autoIntercept: document.getElementById("autoIntercept"),
+  minSizeMB: document.getElementById("minSizeMB"),
+  concurrency: document.getElementById("concurrency"),
+  downloadDir: document.getElementById("downloadDir"),
+  addForm: document.getElementById("addForm"),
+  urlInput: document.getElementById("urlInput"),
+  clearBtn: document.getElementById("clearBtn"),
+  downloadsList: document.getElementById("downloadsList")
+};
+
+function formatBytes(num) {
+  if (!num || num <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let val = num;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(2)} ${units[idx]}`;
+}
+
+function formatDuration(sec) {
+  if (!Number.isFinite(sec) || sec <= 0 || sec > 99 * 3600) return "--:--";
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+  return `${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s`;
+}
+
+async function sendHost(payload) {
+  return await chrome.runtime.sendNativeMessage(HOST_NAME, payload);
+}
+
+async function loadSettings() {
+  const data = await chrome.storage.local.get(DEFAULT_SETTINGS);
+  const s = { ...DEFAULT_SETTINGS, ...data };
+  els.autoIntercept.checked = Boolean(s.autoIntercept);
+  els.minSizeMB.value = String(s.minSizeMB);
+  els.concurrency.value = String(s.concurrency);
+  els.downloadDir.value = s.downloadDir;
+}
+
+async function saveSettings() {
+  await chrome.storage.local.set({
+    autoIntercept: els.autoIntercept.checked,
+    minSizeMB: Number(els.minSizeMB.value),
+    concurrency: Number(els.concurrency.value),
+    downloadDir: els.downloadDir.value.trim() || "~/Downloads"
+  });
+}
+
+function renderDownloads(items) {
+  if (!items || items.length === 0) {
+    els.downloadsList.innerHTML = `<div class="empty">No active or recent downloads.</div>`;
+    chrome.action.setBadgeText({ text: "" });
+    return;
+  }
+
+  const activeCount = items.filter((i) => i.status === "active" || i.status === "waiting").length;
+  chrome.action.setBadgeText({ text: activeCount > 0 ? String(activeCount) : "" });
+  chrome.action.setBadgeBackgroundColor({ color: "#0284c7" });
+
+  els.downloadsList.innerHTML = "";
+  for (const item of items) {
+    const pct = item.totalLength > 0 ? Math.min(100, (item.completedLength / item.totalLength) * 100) : 0;
+    const eta =
+      item.status === "active" && item.totalLength > 0 && item.downloadSpeed > 0
+        ? formatDuration((item.totalLength - item.completedLength) / item.downloadSpeed)
+        : "--:--";
+
+    const card = document.createElement("div");
+    card.className = "card";
+
+    const speedText = item.status === "active" ? `${formatBytes(item.downloadSpeed)}/s · ETA ${eta}` : item.errorMessage || item.status;
+    const sizeText = `${formatBytes(item.completedLength)} / ${item.totalLength > 0 ? formatBytes(item.totalLength) : "?"}`;
+
+    card.innerHTML = `
+      <div class="card-top">
+        <div class="filename" title="${item.filename}">${item.filename}</div>
+        <span class="badge ${item.status}">${item.status}</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill ${item.status === "complete" ? "complete" : ""}" style="width: ${pct.toFixed(1)}%"></div>
+      </div>
+      <div class="meta-row">
+        <span>${sizeText} (${pct.toFixed(1)}%)</span>
+        <span>${speedText}</span>
+      </div>
+      <div class="actions"></div>
+    `;
+
+    const actions = card.querySelector(".actions");
+
+    if (item.status === "active" || item.status === "waiting") {
+      const pauseBtn = document.createElement("button");
+      pauseBtn.className = "btn-sm";
+      pauseBtn.textContent = "Pause";
+      pauseBtn.addEventListener("click", async () => {
+        await sendHost({ action: "pause", gid: item.gid });
+        await refreshStatus();
+      });
+      actions.appendChild(pauseBtn);
+    } else if (item.status === "paused" || item.status === "error") {
+      const resumeBtn = document.createElement("button");
+      resumeBtn.className = "btn-sm";
+      resumeBtn.textContent = "Resume";
+      resumeBtn.addEventListener("click", async () => {
+        await sendHost({ action: "resume", gid: item.gid });
+        await refreshStatus();
+      });
+      actions.appendChild(resumeBtn);
+    }
+
+    const folderBtn = document.createElement("button");
+    folderBtn.className = "btn-sm";
+    folderBtn.textContent = "Finder";
+    folderBtn.addEventListener("click", async () => {
+      await sendHost({ action: "open_folder", path: item.path, dir: item.dir });
+    });
+    actions.appendChild(folderBtn);
+
+    if (item.gid || item.url) {
+      const termBtn = document.createElement("button");
+      termBtn.className = "btn-sm";
+      termBtn.textContent = "Terminal TUI";
+      termBtn.addEventListener("click", async () => {
+        await sendHost({ action: "open_terminal", gid: item.gid, url: item.url, dir: item.dir });
+      });
+      actions.appendChild(termBtn);
+    }
+
+    const removeBtn = document.createElement("button");
+    removeBtn.className = "btn-sm";
+    removeBtn.textContent = "Remove";
+    removeBtn.addEventListener("click", async () => {
+      await sendHost({ action: "remove", gid: item.gid });
+      await refreshStatus();
+    });
+    actions.appendChild(removeBtn);
+
+    els.downloadsList.appendChild(card);
+  }
+}
+
+async function refreshStatus() {
+  try {
+    const resp = await sendHost({ action: "status" });
+    if (resp && resp.ok) {
+      els.hostStatus.textContent = "Connected · aria2c";
+      els.hostStatus.className = "status-pill online";
+      renderDownloads(resp.items || []);
+    } else {
+      els.hostStatus.textContent = "Host Error";
+      els.hostStatus.className = "status-pill offline";
+    }
+  } catch {
+    els.hostStatus.textContent = "Host Not Installed";
+    els.hostStatus.className = "status-pill offline";
+    els.downloadsList.innerHTML = `<div class="empty">Run <code>install_host.py</code> to connect Chrome to dl.</div>`;
+  }
+}
+
+els.autoIntercept.addEventListener("change", saveSettings);
+els.minSizeMB.addEventListener("change", saveSettings);
+els.concurrency.addEventListener("change", saveSettings);
+els.downloadDir.addEventListener("change", saveSettings);
+
+els.addForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const url = els.urlInput.value.trim();
+  if (!url) return;
+  await saveSettings();
+  await sendHost({
+    action: "enqueue",
+    url,
+    dir: els.downloadDir.value.trim() || "~/Downloads",
+    concurrency: Number(els.concurrency.value)
+  });
+  els.urlInput.value = "";
+  await refreshStatus();
+});
+
+els.clearBtn.addEventListener("click", async () => {
+  await sendHost({ action: "clear_completed" });
+  await refreshStatus();
+});
+
+(async () => {
+  await loadSettings();
+  await refreshStatus();
+  setInterval(refreshStatus, 750);
+})();
