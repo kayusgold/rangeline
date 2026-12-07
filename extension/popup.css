@@ -185,14 +185,36 @@ body {
 
 .swap-banner {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 14px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 14px;
   background: rgba(251, 191, 36, 0.14);
   border-bottom: 1px solid rgba(251, 191, 36, 0.35);
   color: var(--warn);
   font-size: 11px;
+}
+
+.swap-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.swap-form {
+  display: flex;
+  gap: 6px;
+}
+
+.swap-form input {
+  flex: 1;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-size: 11px;
+  outline: none;
 }
 
 .swap-banner.hidden {

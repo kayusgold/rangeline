@@ -71,8 +71,14 @@
     </form>
 
     <div id="swapBanner" class="swap-banner hidden">
-      <span id="swapText"></span>
-      <button id="cancelSwapBtn" class="btn-link" type="button">Cancel</button>
+      <div class="swap-top">
+        <span id="swapText"></span>
+        <button id="cancelSwapBtn" class="btn-link" type="button">Cancel</button>
+      </div>
+      <form id="swapForm" class="swap-form">
+        <input id="swapUrlInput" type="url" placeholder="Paste new download URL & press Enter…" />
+        <button type="submit" class="btn-sm">Swap & Resume</button>
+      </form>
     </div>
 
     <div class="list-header">
