@@ -28,16 +28,29 @@ async function sendToHost(payload) {
   return await chrome.runtime.sendNativeMessage(HOST_NAME, payload);
 }
 
-async function enqueueDownload({ url, filename, referer, tabId }) {
+async function getActiveTabInfo() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab && tab.url && (tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
+      return { tabUrl: tab.url, tabId: tab.id };
+    }
+  } catch {
+    // ignore
+  }
+  return { tabUrl: "", tabId: null };
+}
+
+async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId }) {
   const settings = await getSettings();
   const cookies = await getCookieHeader(url);
+  const pageUrl = sourcePageUrl || referer || "";
 
   // Only swap if this download matches the pendingRefresh target (same filename, tab, or referer host)
   const { pendingSwap } = await chrome.storage.local.get("pendingSwap");
   if (pendingSwap && pendingSwap.gid && Date.now() < pendingSwap.expiresAt) {
     let refHost = "";
     try {
-      if (referer) refHost = new URL(referer).hostname;
+      if (pageUrl) refHost = new URL(pageUrl).hostname;
     } catch {
       refHost = "";
     }
@@ -52,7 +65,7 @@ async function enqueueDownload({ url, filename, referer, tabId }) {
         gid: pendingSwap.gid,
         url,
         cookies,
-        referer: referer || "",
+        referer: pageUrl,
         userAgent: navigator.userAgent
       });
       if (swapResp && swapResp.ok) {
@@ -75,7 +88,7 @@ async function enqueueDownload({ url, filename, referer, tabId }) {
     concurrency: settings.concurrency,
     autoUnpack: Boolean(settings.autoUnpack),
     cookies,
-    referer: referer || "",
+    referer: pageUrl,
     userAgent: navigator.userAgent
   });
 
@@ -149,10 +162,13 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
       await chrome.downloads.erase({ id: item.id });
 
       const cleanName = item.filename ? item.filename.split(/[/\\]/).pop() : "";
+      const { tabUrl, tabId } = await getActiveTabInfo();
       await enqueueDownload({
         url: targetUrl,
         filename: cleanName,
-        referer: item.referrer || ""
+        referer: item.referrer || "",
+        sourcePageUrl: tabUrl || item.referrer || "",
+        tabId
       });
     } catch (err) {
       // Fall back to Chrome's download if host is unavailable
