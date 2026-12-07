@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/rangeline-banner.svg" alt="Rangeline — Every byte. At full speed." width="760" />
+  <img src="assets/rangeline-banner.png" alt="Rangeline — Every byte. At full speed." width="820" />
 </p>
 
 <p align="center">
