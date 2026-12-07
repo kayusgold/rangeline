@@ -3,7 +3,7 @@ const HOST_NAME = "com.kayusgold.dl_grabber";
 const DEFAULT_SETTINGS = {
   autoIntercept: true,
   minSizeMB: 10,
-  concurrency: 4,
+  concurrency: "auto",
   downloadDir: "~/Downloads"
 };
 

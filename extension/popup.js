@@ -3,7 +3,7 @@ const HOST_NAME = "com.kayusgold.dl_grabber";
 const DEFAULT_SETTINGS = {
   autoIntercept: true,
   minSizeMB: 10,
-  concurrency: 4,
+  concurrency: "auto",
   downloadDir: "~/Downloads"
 };
 
@@ -58,7 +58,7 @@ async function saveSettings() {
   await chrome.storage.local.set({
     autoIntercept: els.autoIntercept.checked,
     minSizeMB: Number(els.minSizeMB.value),
-    concurrency: Number(els.concurrency.value),
+    concurrency: els.concurrency.value === "auto" ? "auto" : Number(els.concurrency.value),
     downloadDir: els.downloadDir.value.trim() || "~/Downloads"
   });
 }
@@ -85,7 +85,10 @@ function renderDownloads(items) {
     const card = document.createElement("div");
     card.className = "card";
 
-    const speedText = item.status === "active" ? `${formatBytes(item.downloadSpeed)}/s · ETA ${eta}` : item.errorMessage || item.status;
+    const speedText =
+      item.status === "active"
+        ? `${formatBytes(item.downloadSpeed)}/s · ${item.connections || 0}x · ETA ${eta}`
+        : item.errorMessage || item.status;
     const sizeText = `${formatBytes(item.completedLength)} / ${item.totalLength > 0 ? formatBytes(item.totalLength) : "?"}`;
 
     card.innerHTML = `
@@ -160,7 +163,7 @@ async function refreshStatus() {
   try {
     const resp = await sendHost({ action: "status" });
     if (resp && resp.ok) {
-      els.hostStatus.textContent = "Connected · aria2c";
+      els.hostStatus.textContent = "Connected · work-steal";
       els.hostStatus.className = "status-pill online";
       renderDownloads(resp.items || []);
     } else {
@@ -176,7 +179,16 @@ async function refreshStatus() {
 
 els.autoIntercept.addEventListener("change", saveSettings);
 els.minSizeMB.addEventListener("change", saveSettings);
-els.concurrency.addEventListener("change", saveSettings);
+els.concurrency.addEventListener("change", async () => {
+  await saveSettings();
+  const conc = els.concurrency.value === "auto" ? "auto" : Number(els.concurrency.value);
+  try {
+    await sendHost({ action: "set_concurrency", concurrency: conc });
+    await refreshStatus();
+  } catch {
+    // ignore if host offline
+  }
+});
 els.downloadDir.addEventListener("change", saveSettings);
 
 els.addForm.addEventListener("submit", async (e) => {
@@ -188,7 +200,7 @@ els.addForm.addEventListener("submit", async (e) => {
     action: "enqueue",
     url,
     dir: els.downloadDir.value.trim() || "~/Downloads",
-    concurrency: Number(els.concurrency.value)
+    concurrency: els.concurrency.value === "auto" ? "auto" : Number(els.concurrency.value)
   });
   els.urlInput.value = "";
   await refreshStatus();

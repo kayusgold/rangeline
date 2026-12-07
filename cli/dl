@@ -17,6 +17,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -24,7 +25,13 @@ import urllib.request
 from collections import deque
 from pathlib import Path
 
-VERSION = "1.0.0"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from engine.range_engine import RangeDownloader
+
+VERSION = "2.0.0"
 
 # ANSI helpers
 RESET = "\033[0m"
@@ -899,14 +906,14 @@ def prompt_interactive(args: argparse.Namespace) -> bool:
 
     # 4. Engine
     while True:
-        eng = _ask("Engine (aria2 / curl)", args.engine, color=color).lower()
-        if eng in ("aria2", "curl"):
+        eng = _ask("Engine (native / aria2 / curl)", args.engine, color=color).lower()
+        if eng in ("native", "aria2", "curl"):
             args.engine = eng
             break
-        print(c("  Choose 'aria2' or 'curl'.", RED, color))
+        print(c("  Choose 'native', 'aria2', or 'curl'.", RED, color))
 
-    # 5. Concurrency (for aria2)
-    if args.engine == "aria2":
+    # 5. Concurrency (for native / aria2)
+    if args.engine in ("native", "aria2"):
         while True:
             raw_c = _ask("Concurrency (number or 'auto')", str(args.concurrency), color=color).lower()
             if raw_c == "auto":
@@ -929,9 +936,9 @@ def prompt_interactive(args: argparse.Namespace) -> bool:
 
     # Show equivalent CLI command
     parts = ["dl"]
-    if args.engine != "aria2":
+    if args.engine != "native":
         parts.extend(["--engine", args.engine])
-    elif str(args.concurrency).lower() != "auto":
+    if str(args.concurrency).lower() != "auto":
         parts.extend(["-c", str(args.concurrency)])
     if args.dir != ".":
         parts.extend(["-d", args.dir])
@@ -952,21 +959,205 @@ def prompt_interactive(args: argparse.Namespace) -> bool:
     return _ask_yes_no("Start download?", default=True, color=color)
 
 
-def run_attach(args: argparse.Namespace) -> int:
-    """Attach the live Terminal TUI to an existing background dl-grabber download."""
-    daemon_file = Path.home() / ".local" / "share" / "dl-grabber" / "daemon.json"
-    if not daemon_file.exists():
-        print("Error: No background dl-grabber daemon found.", file=sys.stderr)
-        return 1
+def run_native(args: argparse.Namespace) -> int:
+    """Run the IDM-style work-stealing RangeDownloader with live TerminalUI."""
+    dest_dir = str(Path(args.dir).expanduser().resolve())
+    os.makedirs(dest_dir, exist_ok=True)
+
+    caffeinate_proc = None
+    caffeinate_on = not args.no_sleep_prevent and shutil.which("caffeinate") is not None
+    if caffeinate_on:
+        caffeinate_proc = subprocess.Popen(
+            ["caffeinate", "-i", "-w", str(os.getpid())],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    dl = RangeDownloader(
+        url=args.url,
+        dest_dir=dest_dir,
+        filename=args.output,
+        concurrency=args.concurrency,
+        min_speed_kbps=args.min_speed,
+    )
+
+    worker_thread = threading.Thread(target=dl.run, daemon=True)
+    worker_thread.start()
+
+    start_time = time.monotonic()
+    last_time = start_time
+    last_bytes = 0
+    baseline_bytes: int | None = None
+    peak_speed = 0.0
+    spark: deque[float] = deque(maxlen=40)
+    interrupted = False
+
+    def handle_sigint(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+        dl.pause()
+
+    old_sigint = signal.signal(signal.SIGINT, handle_sigint)
+    exit_code = 0
 
     try:
-        state_data = json.loads(daemon_file.read_text(encoding="utf-8"))
-        port = int(state_data["port"])
-        secret = state_data["secret"]
-        rpc_call(port, secret, "aria2.getVersion")
-    except Exception as exc:
-        print(f"Error: Could not connect to background daemon: {exc}", file=sys.stderr)
-        return 1
+        with TerminalUI(plain=args.plain) as ui:
+            while True:
+                now = time.monotonic()
+                cur_bytes = dl.completed_bytes
+                if baseline_bytes is None and cur_bytes > 0:
+                    baseline_bytes = cur_bytes
+
+                dt = max(0.01, now - last_time)
+                inst_speed = max(0.0, (cur_bytes - last_bytes) / dt)
+                last_bytes = cur_bytes
+                last_time = now
+
+                elapsed = max(0.01, now - start_time)
+                avg_speed = max(0.0, (cur_bytes - (baseline_bytes or 0)) / elapsed)
+                if inst_speed > peak_speed:
+                    peak_speed = inst_speed
+                spark.append(inst_speed)
+
+                eng_label = (
+                    f"native · auto ({dl.target_conns}x)"
+                    if dl.auto_mode
+                    else f"native · {dl.target_conns}x"
+                )
+
+                if interrupted:
+                    worker_thread.join(timeout=2.0)
+                    ui.render(
+                        filename=dl.filename,
+                        dest_dir=dest_dir,
+                        engine_label=eng_label,
+                        status="Paused",
+                        status_tone="warn",
+                        completed=dl.completed_bytes,
+                        total=dl.total_size,
+                        speed=0.0,
+                        avg_speed=avg_speed,
+                        peak_speed=peak_speed,
+                        connections=0,
+                        elapsed=elapsed,
+                        spark=spark,
+                        caffeinate_on=caffeinate_on,
+                        note="Paused cleanly — re-run the same command to resume",
+                    )
+                    exit_code = 130
+                    break
+
+                if not worker_thread.is_alive():
+                    if dl.status == "completed":
+                        ui.render(
+                            filename=dl.filename,
+                            dest_dir=dest_dir,
+                            engine_label=eng_label,
+                            status="Completed",
+                            status_tone="ok",
+                            completed=dl.completed_bytes,
+                            total=dl.total_size or dl.completed_bytes,
+                            speed=0.0,
+                            avg_speed=avg_speed,
+                            peak_speed=peak_speed,
+                            connections=0,
+                            elapsed=elapsed,
+                            spark=spark,
+                            caffeinate_on=caffeinate_on,
+                            note=f"Saved to {dl.final_path}",
+                        )
+                        exit_code = 0
+                    else:
+                        ui.render(
+                            filename=dl.filename,
+                            dest_dir=dest_dir,
+                            engine_label=eng_label,
+                            status="Error",
+                            status_tone="err",
+                            completed=dl.completed_bytes,
+                            total=dl.total_size,
+                            speed=0.0,
+                            avg_speed=avg_speed,
+                            peak_speed=peak_speed,
+                            connections=0,
+                            elapsed=elapsed,
+                            spark=spark,
+                            caffeinate_on=caffeinate_on,
+                            note=f"{dl.error_message or 'Download failed'} — re-run to resume",
+                        )
+                        exit_code = 1
+                    break
+
+                if dl.status == "connecting":
+                    label, tone = "Connecting", "warn"
+                elif inst_speed == 0 and elapsed > 3:
+                    label, tone = "Retrying / Stalled", "warn"
+                else:
+                    label, tone = "Downloading", "active"
+
+                ui.render(
+                    filename=dl.filename,
+                    dest_dir=dest_dir,
+                    engine_label=eng_label,
+                    status=label,
+                    status_tone=tone,
+                    completed=cur_bytes,
+                    total=dl.total_size,
+                    speed=inst_speed,
+                    avg_speed=avg_speed,
+                    peak_speed=peak_speed,
+                    connections=dl.active_workers,
+                    elapsed=elapsed,
+                    spark=spark,
+                    caffeinate_on=caffeinate_on,
+                )
+                time.sleep(0.25 if not args.plain else 1.0)
+    finally:
+        signal.signal(signal.SIGINT, old_sigint)
+        if caffeinate_proc and caffeinate_proc.poll() is None:
+            caffeinate_proc.terminate()
+
+    return exit_code
+
+
+def run_attach(args: argparse.Namespace) -> int:
+    """Attach the live Terminal TUI to an existing background dl-grabber download."""
+    state_dir = Path.home() / ".local" / "share" / "dl-grabber"
+    native_file = state_dir / "native_daemon.json"
+    aria2_file = state_dir / "daemon.json"
+
+    use_native = False
+    port = 0
+    secret = ""
+
+    if native_file.exists():
+        try:
+            ndata = json.loads(native_file.read_text(encoding="utf-8"))
+            nport = int(ndata["port"])
+            nsecret = ndata["secret"]
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{nport}/status/{args.attach}",
+                headers={"X-DL-Token": nsecret},
+            )
+            with _NO_PROXY_OPENER.open(req, timeout=2.0) as resp:
+                if resp.status == 200:
+                    use_native = True
+                    port, secret = nport, nsecret
+        except Exception:
+            pass
+
+    if not use_native:
+        if not aria2_file.exists():
+            print("Error: No active background dl-grabber daemon found for that GID.", file=sys.stderr)
+            return 1
+        try:
+            state_data = json.loads(aria2_file.read_text(encoding="utf-8"))
+            port = int(state_data["port"])
+            secret = state_data["secret"]
+            rpc_call(port, secret, "aria2.getVersion")
+        except Exception as exc:
+            print(f"Error: Could not connect to background daemon: {exc}", file=sys.stderr)
+            return 1
 
     gid = args.attach
     start_time = time.monotonic()
@@ -1009,7 +1200,15 @@ def run_attach(args: argparse.Namespace) -> int:
                     break
 
                 try:
-                    info = rpc_call(port, secret, "aria2.tellStatus", [gid])["result"]
+                    if use_native:
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/status/{gid}",
+                            headers={"X-DL-Token": secret},
+                        )
+                        with _NO_PROXY_OPENER.open(req, timeout=2.0) as resp:
+                            info = json.loads(resp.read().decode("utf-8"))["item"]
+                    else:
+                        info = rpc_call(port, secret, "aria2.tellStatus", [gid])["result"]
                 except Exception as exc:
                     print(f"Error: Download {gid} not found ({exc}).", file=sys.stderr)
                     exit_code = 1
@@ -1020,11 +1219,15 @@ def run_attach(args: argparse.Namespace) -> int:
                 total = int(info.get("totalLength", 0))
                 speed = float(info.get("downloadSpeed", 0))
                 conns = int(info.get("connections", 0))
-                files = info.get("files") or []
-                if files and files[0].get("path"):
-                    p = Path(files[0]["path"])
-                    display_name = p.name
-                    dest_dir = str(p.parent)
+                if use_native:
+                    display_name = info.get("filename") or display_name
+                    dest_dir = info.get("dir") or dest_dir
+                else:
+                    files = info.get("files") or []
+                    if files and files[0].get("path"):
+                        p = Path(files[0]["path"])
+                        display_name = p.name
+                        dest_dir = str(p.parent)
 
                 if baseline_bytes is None:
                     baseline_bytes = completed
@@ -1127,7 +1330,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--retries", type=int, default=0, help="Max retries, 0 = unlimited (default: 0)")
     parser.add_argument("--retry-wait", type=int, default=5, help="Seconds between retries (default: 5)")
     parser.add_argument("--split-size", default="10M", help="Minimum split size for aria2 (default: 10M)")
-    parser.add_argument("--engine", choices=("aria2", "curl"), default="aria2", help="Download engine (default: aria2)")
+    parser.add_argument("--engine", choices=("native", "aria2", "curl"), default="native", help="Download engine (default: native work-stealing)")
     parser.add_argument("--no-sleep-prevent", action="store_true", help="Do not run caffeinate to keep Mac awake")
     parser.add_argument("--plain", action="store_true", help="Plain text output (no TUI)")
     parser.add_argument("-v", "--version", action="version", version=f"%(prog)s {VERSION}")
@@ -1161,7 +1364,9 @@ def main() -> int:
             parser.error("--concurrency must be an integer >= 1 or 'auto'")
     if args.engine == "curl":
         return run_curl(args)
-    return run_aria2(args)
+    if args.engine == "aria2":
+        return run_aria2(args)
+    return run_native(args)
 
 
 if __name__ == "__main__":
