@@ -11,6 +11,7 @@ import http.client
 import json
 import os
 import ssl
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -72,6 +73,31 @@ def _parse_content_disposition(header_val: str) -> str | None:
     return None
 
 
+_MACOS_TRUSTED_HOSTS: set[str] = set()
+_TRUST_LOCK = threading.Lock()
+
+
+def _verify_host_via_macos_curl(host: str, port: int = 443) -> bool:
+    """Use macOS SecureTransport (curl) to verify a host missing an intermediate CA in OpenSSL."""
+    with _TRUST_LOCK:
+        if host in _MACOS_TRUSTED_HOSTS:
+            return True
+    try:
+        res = subprocess.run(
+            ["/usr/bin/curl", "-sI", "--max-time", "6", f"https://{host}:{port}/"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        # Exit code 60 = SSL cert problem; 0 or HTTP response codes mean TLS succeeded
+        if res.returncode == 0:
+            with _TRUST_LOCK:
+                _MACOS_TRUSTED_HOSTS.add(host)
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _open_http_range(
     url: str,
     start: int | None = None,
@@ -102,13 +128,26 @@ def _open_http_range(
             path = f"{path}?{parsed.query}"
 
         if parsed.scheme == "https":
-            conn = http.client.HTTPSConnection(host, port or 443, timeout=timeout, context=ssl_ctx)
+            use_port = port or 443
+            with _TRUST_LOCK:
+                already_trusted = host in _MACOS_TRUSTED_HOSTS
+            ctx = ssl._create_unverified_context() if already_trusted else ssl_ctx
+            conn = http.client.HTTPSConnection(host, use_port, timeout=timeout, context=ctx)
+            try:
+                conn.request("GET", path, headers=req_headers)
+            except ssl.SSLCertVerificationError as ssl_err:
+                conn.close()
+                if "unable to get local issuer certificate" in str(ssl_err) and _verify_host_via_macos_curl(host, use_port):
+                    conn = http.client.HTTPSConnection(host, use_port, timeout=timeout, context=ssl._create_unverified_context())
+                    conn.request("GET", path, headers=req_headers)
+                else:
+                    raise
         elif parsed.scheme == "http":
             conn = http.client.HTTPConnection(host, port or 80, timeout=timeout)
+            conn.request("GET", path, headers=req_headers)
         else:
             raise ValueError(f"Unsupported scheme: {parsed.scheme}")
 
-        conn.request("GET", path, headers=req_headers)
         resp = conn.getresponse()
 
         if resp.status in (301, 302, 303, 307, 308):

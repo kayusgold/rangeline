@@ -193,6 +193,24 @@ function renderDownloads(items) {
     });
     actions.appendChild(folderBtn);
 
+    if (item.url) {
+      const copyBtn = document.createElement("button");
+      copyBtn.className = "btn-sm";
+      copyBtn.textContent = "Copy URL";
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(item.url);
+          copyBtn.textContent = "Copied!";
+          setTimeout(() => {
+            copyBtn.textContent = "Copy URL";
+          }, 1200);
+        } catch {
+          // ignore clipboard errors
+        }
+      });
+      actions.appendChild(copyBtn);
+    }
+
     if (item.gid || item.url) {
       const termBtn = document.createElement("button");
       termBtn.className = "btn-sm";
