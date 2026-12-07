@@ -1,13 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <rect width="128" height="128" rx="28" fill="#101820"/>
-  <rect x="2" y="2" width="124" height="124" rx="26" stroke="#182631" stroke-width="4"/>
-  <!-- Three segmented streams converging into a bold R / downward vector -->
-  <rect x="24" y="28" width="44" height="12" rx="6" fill="#16BCE8"/>
-  <rect x="74" y="28" width="26" height="12" rx="6" fill="#38D6A5"/>
-  <rect x="24" y="50" width="24" height="12" rx="6" fill="#16BCE8" fill-opacity="0.75"/>
-  <rect x="54" y="50" width="46" height="12" rx="6" fill="#16BCE8"/>
-  <rect x="24" y="72" width="52" height="12" rx="6" fill="#16BCE8"/>
-  <!-- Vertical stem + converging downward stream -->
-  <rect x="24" y="28" width="14" height="72" rx="7" fill="#F8FAFC"/>
-  <path d="M62 72L92 100M92 100H72M92 100V80" stroke="#38D6A5" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14202B"/>
+      <stop offset="100%" stop-color="#0B1117"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="28" y1="28" x2="96" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38D3F8"/>
+      <stop offset="100%" stop-color="#16BCE8"/>
+    </linearGradient>
+    <linearGradient id="mintGrad" x1="60" y1="68" x2="98" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#16BCE8"/>
+      <stop offset="100%" stop-color="#38D6A5"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bgGrad)"/>
+  <rect x="1.5" y="1.5" width="125" height="125" rx="26.5" stroke="#233546" stroke-width="3"/>
+  <!-- Left vertical stem -->
+  <rect x="28" y="28" width="14" height="72" rx="7" fill="#F8FAFC"/>
+  <!-- Top + middle segmented range bars forming the R bowl -->
+  <path d="M50 28H76C88.15 28 98 37.85 98 50C98 62.15 88.15 72 76 72H50V58H75C79.97 58 84 54.42 84 50C84 45.58 79.97 42 75 42H50V28Z" fill="url(#cyanGrad)"/>
+  <!-- Converging speed leg -->
+  <path d="M58 68L92 100H72L46 75L58 68Z" fill="url(#mintGrad)"/>
 </svg>
