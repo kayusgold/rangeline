@@ -244,6 +244,15 @@ function renderDownloads(items) {
       dotsBtn.setAttribute("aria-expanded", e.newState === "open" ? "true" : "false");
     });
 
+    // Fallback for browsers (e.g. Firefox) without native `commandfor`
+    if (!("commandForElement" in HTMLButtonElement.prototype)) {
+      dotsBtn.addEventListener("click", () => {
+        if (typeof popover.togglePopover === "function") {
+          popover.togglePopover();
+        }
+      });
+    }
+
     const menuList = document.createElement("div");
     menuList.className = "menu-list";
     menuList.setAttribute("focusgroup", "menu nomemory");

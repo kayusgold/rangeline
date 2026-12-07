@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import struct
 import subprocess
@@ -70,14 +71,20 @@ def ensure_daemon() -> dict:
     }
 
     py_bin = "/opt/homebrew/bin/python3" if os.path.isfile("/opt/homebrew/bin/python3") else sys.executable
-    subprocess.Popen(
-        [py_bin, str(DAEMON_SCRIPT)],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        env=clean_env,
-        start_new_session=True,
-    )
+    popen_kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "env": clean_env,
+    }
+    if platform.system() == "Windows":
+        popen_kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0x8) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    subprocess.Popen([py_bin, str(DAEMON_SCRIPT)], **popen_kwargs)
 
     for _ in range(40):
         state = load_daemon_state()
@@ -193,26 +200,53 @@ def handle_message(msg: dict) -> dict:
     if action == "open_folder":
         path = msg.get("path") or ""
         dir_path = msg.get("dir") or str(DEFAULT_DOWNLOAD_DIR)
-        if path and os.path.exists(path):
-            subprocess.Popen(["open", "-R", path])
+        system = platform.system()
+        if system == "Darwin":
+            if path and os.path.exists(path):
+                subprocess.Popen(["open", "-R", path])
+            else:
+                subprocess.Popen(["open", dir_path])
+        elif system == "Windows":
+            if path and os.path.exists(path):
+                subprocess.Popen(["explorer", "/select,", path])
+            else:
+                subprocess.Popen(["explorer", dir_path])
         else:
-            subprocess.Popen(["open", dir_path])
+            subprocess.Popen(["xdg-open", dir_path])
         return {"ok": True}
 
     if action == "open_terminal":
         gid = (msg.get("gid") or "").strip()
         url = msg.get("url") or ""
         dir_path = msg.get("dir") or str(DEFAULT_DOWNLOAD_DIR)
-        dl_bin = shutil.which("dl") or str(Path.home() / ".local" / "bin" / "dl")
+        dl_bin = shutil.which("dl") or str(PROJECT_ROOT / "cli" / "dl")
+        py_bin = "/opt/homebrew/bin/python3" if os.path.isfile("/opt/homebrew/bin/python3") else sys.executable
         if gid:
-            cmd = f"{dl_bin} --attach {json.dumps(gid)}"
+            args_str = f"--attach {json.dumps(gid)}"
         elif url:
-            cmd = f"{dl_bin} -d {json.dumps(dir_path)} {json.dumps(url)}"
+            args_str = f"-d {json.dumps(dir_path)} {json.dumps(url)}"
         else:
             return {"ok": False, "error": "Missing gid or url"}
-        apple_script = f'tell application "Terminal" to do script {json.dumps(cmd)}'
-        subprocess.Popen(["osascript", "-e", apple_script])
-        subprocess.Popen(["open", "-a", "Terminal"])
+
+        system = platform.system()
+        if system == "Darwin":
+            cmd = f"{dl_bin} {args_str}"
+            apple_script = f'tell application "Terminal" to do script {json.dumps(cmd)}'
+            subprocess.Popen(["osascript", "-e", apple_script])
+            subprocess.Popen(["open", "-a", "Terminal"])
+        elif system == "Windows":
+            cmd = f'"{py_bin}" "{PROJECT_ROOT / "cli" / "dl"}" {args_str}'
+            subprocess.Popen(["cmd", "/c", "start", "cmd", "/k", cmd])
+        else:
+            cmd = f"{py_bin} {dl_bin} {args_str}"
+            for term in ("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"):
+                tbin = shutil.which(term)
+                if tbin:
+                    if term == "gnome-terminal":
+                        subprocess.Popen([tbin, "--", "bash", "-lc", f"{cmd}; exec bash"])
+                    else:
+                        subprocess.Popen([tbin, "-e", f"bash -lc '{cmd}; exec bash'"])
+                    break
         return {"ok": True}
 
     return {"ok": False, "error": f"Unknown action: {action}"}

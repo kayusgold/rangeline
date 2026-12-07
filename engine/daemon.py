@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import secrets
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -81,14 +84,18 @@ class JobRecord:
         }
 
 
-def send_macos_notification(subtitle: str, message: str, sound: str = "Glass") -> None:
+def send_notification(subtitle: str, message: str, sound: str = "Glass") -> None:
+    system = platform.system()
     try:
-        script = (
-            f'display notification {json.dumps(message)} '
-            f'with title "dl Grabber" subtitle {json.dumps(subtitle)} '
-            f'sound name {json.dumps(sound)}'
-        )
-        subprocess.Popen(["/usr/bin/osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if system == "Darwin":
+            script = (
+                f'display notification {json.dumps(message)} '
+                f'with title "dl Grabber" subtitle {json.dumps(subtitle)} '
+                f'sound name {json.dumps(sound)}'
+            )
+            subprocess.Popen(["/usr/bin/osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif system == "Linux" and shutil.which("notify-send"):
+            subprocess.Popen(["notify-send", f"dl Grabber — {subtitle}", message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         pass
 
@@ -100,13 +107,25 @@ def unpack_archive(file_path: Path) -> str:
     name_low = file_path.name.lower()
     out_dir = file_path.parent / file_path.stem
     out_dir.mkdir(parents=True, exist_ok=True)
+    out_resolved = out_dir.resolve()
 
     if name_low.endswith(".zip"):
-        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(file_path), str(out_dir)], check=True)
+        if platform.system() == "Darwin" and os.path.exists("/usr/bin/ditto"):
+            subprocess.run(["/usr/bin/ditto", "-x", "-k", str(file_path), str(out_dir)], check=True)
+        else:
+            with zipfile.ZipFile(file_path, "r") as zf:
+                for member in zf.infolist():
+                    target = (out_dir / member.filename).resolve()
+                    if not str(target).startswith(str(out_resolved)):
+                        raise RuntimeError(f"Blocked unsafe zip path: {member.filename}")
+                zf.extractall(out_dir)
         return f"Extracted to {out_dir.name}/"
+
     if name_low.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")):
-        subprocess.run(["/usr/bin/tar", "-xf", str(file_path), "-C", str(out_dir)], check=True)
+        with tarfile.open(file_path, "r:*") as tf:
+            tf.extractall(out_dir, filter="data")
         return f"Extracted to {out_dir.name}/"
+
     if name_low.endswith(".rar"):
         for tool in ("unar", "unrar", "7z"):
             bin_path = shutil.which(tool) or (f"/opt/homebrew/bin/{tool}" if os.path.exists(f"/opt/homebrew/bin/{tool}") else None)
@@ -114,11 +133,11 @@ def unpack_archive(file_path: Path) -> str:
                 if tool == "unar":
                     subprocess.run([bin_path, "-o", str(out_dir), str(file_path)], check=True)
                 elif tool == "unrar":
-                    subprocess.run([bin_path, "x", "-o+", str(file_path), str(out_dir) + "/"], check=True)
+                    subprocess.run([bin_path, "x", "-o+", str(file_path), str(out_dir) + os.sep], check=True)
                 else:
                     subprocess.run([bin_path, "x", str(file_path), f"-o{out_dir}", "-y"], check=True)
                 return f"Extracted to {out_dir.name}/"
-        raise RuntimeError("No .rar extractor found (install with: brew install unar)")
+        raise RuntimeError("No .rar extractor found (install unar / unrar / 7z)")
     raise RuntimeError(f"Unsupported archive format: {file_path.suffix}")
 
 
@@ -260,11 +279,11 @@ class DaemonState:
                         rec.unpack_status = unpack_archive(rec.dl.final_path)
                     except Exception as exc:
                         rec.unpack_status = f"Unpack failed: {exc}"
-                send_macos_notification("Download complete", rec.dl.filename, sound="Glass")
+                send_notification("Download complete", rec.dl.filename, sound="Glass")
             elif rec.dl.expired:
-                send_macos_notification("Link expired — click Refresh", rec.dl.filename, sound="Basso")
+                send_notification("Link expired — click Refresh", rec.dl.filename, sound="Basso")
             elif rec.dl.status == "error":
-                send_macos_notification("Download failed", rec.dl.filename, sound="Basso")
+                send_notification("Download failed", rec.dl.filename, sound="Basso")
         finally:
             self.save_jobs()
 
