@@ -15,54 +15,62 @@
           <div id="hostStatus" class="status-pill offline">Checking host…</div>
         </div>
       </div>
-      <label class="toggle-wrap" title="Automatically intercept Chrome downloads">
-        <span class="toggle-label">Auto-Grab</span>
-        <input type="checkbox" id="autoIntercept" />
-        <span class="slider"></span>
-      </label>
+      <div class="topbar-right">
+        <button id="settingsToggle" class="icon-btn" type="button" aria-expanded="false" aria-controls="settingsDrawer" title="Settings">
+          ⚙
+        </button>
+        <label class="toggle-wrap" title="Automatically intercept Chrome downloads">
+          <span class="toggle-label">Auto</span>
+          <input type="checkbox" id="autoIntercept" />
+          <span class="slider"></span>
+        </label>
+      </div>
     </header>
 
-    <section class="settings-bar">
-      <div class="setting">
-        <label for="minSizeMB">Min Size</label>
-        <select id="minSizeMB">
-          <option value="0">All files</option>
-          <option value="10">≥ 10 MB</option>
-          <option value="50">≥ 50 MB</option>
-          <option value="100">≥ 100 MB</option>
-        </select>
-      </div>
-      <div class="setting">
-        <label for="concurrency">Conns</label>
-        <select id="concurrency">
-          <option value="auto">Auto</option>
-          <option value="2">2x</option>
-          <option value="4">4x</option>
-          <option value="8">8x</option>
-          <option value="12">12x</option>
-        </select>
-      </div>
-      <div class="setting dir-setting">
-        <label for="downloadDir">Folder</label>
-        <input id="downloadDir" type="text" placeholder="~/Downloads" />
-      </div>
-    </section>
+    <div id="settingsSummary" class="settings-summary"></div>
 
-    <section class="settings-bar settings-bar-sub">
-      <div class="setting">
-        <label for="speedLimitKbps">Speed Cap</label>
-        <select id="speedLimitKbps">
-          <option value="0">Unlimited</option>
-          <option value="1024">1 MB/s</option>
-          <option value="2048">2 MB/s</option>
-          <option value="5120">5 MB/s</option>
-          <option value="10240">10 MB/s</option>
-        </select>
+    <section id="settingsDrawer" class="settings-drawer hidden">
+      <div class="settings-grid">
+        <div class="setting">
+          <label for="minSizeMB">Min Size</label>
+          <select id="minSizeMB">
+            <option value="0">All files</option>
+            <option value="10">≥ 10 MB</option>
+            <option value="50">≥ 50 MB</option>
+            <option value="100">≥ 100 MB</option>
+          </select>
+        </div>
+        <div class="setting">
+          <label for="concurrency">Conns</label>
+          <select id="concurrency">
+            <option value="auto">Auto</option>
+            <option value="2">2x</option>
+            <option value="4">4x</option>
+            <option value="8">8x</option>
+            <option value="12">12x</option>
+          </select>
+        </div>
+        <div class="setting">
+          <label for="speedLimitKbps">Speed Cap</label>
+          <select id="speedLimitKbps">
+            <option value="0">Unlimited</option>
+            <option value="1024">1 MB/s</option>
+            <option value="2048">2 MB/s</option>
+            <option value="5120">5 MB/s</option>
+            <option value="10240">10 MB/s</option>
+          </select>
+        </div>
       </div>
-      <label class="checkbox-setting">
-        <input type="checkbox" id="autoUnpack" />
-        <span>Auto-Unpack (.zip / .rar / .tar)</span>
-      </label>
+      <div class="settings-row">
+        <div class="setting dir-setting">
+          <label for="downloadDir">Destination Folder</label>
+          <input id="downloadDir" type="text" placeholder="~/Downloads" />
+        </div>
+        <label class="checkbox-setting">
+          <input type="checkbox" id="autoUnpack" />
+          <span>Auto-Unpack</span>
+        </label>
+      </div>
     </section>
 
     <form id="addForm" class="add-bar">

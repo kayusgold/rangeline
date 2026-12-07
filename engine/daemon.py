@@ -81,6 +81,18 @@ class JobRecord:
         }
 
 
+def send_macos_notification(subtitle: str, message: str, sound: str = "Glass") -> None:
+    try:
+        script = (
+            f'display notification {json.dumps(message)} '
+            f'with title "dl Grabber" subtitle {json.dumps(subtitle)} '
+            f'sound name {json.dumps(sound)}'
+        )
+        subprocess.Popen(["/usr/bin/osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
 def unpack_archive(file_path: Path) -> str:
     """Safely extract .zip, .tar.*, or .rar into a subfolder next to the archive."""
     if not file_path.exists():
@@ -242,11 +254,17 @@ class DaemonState:
     def _run_and_persist(self, rec: JobRecord) -> None:
         try:
             ok = rec.dl.run()
-            if ok and rec.auto_unpack:
-                try:
-                    rec.unpack_status = unpack_archive(rec.dl.final_path)
-                except Exception as exc:
-                    rec.unpack_status = f"Unpack failed: {exc}"
+            if ok:
+                if rec.auto_unpack:
+                    try:
+                        rec.unpack_status = unpack_archive(rec.dl.final_path)
+                    except Exception as exc:
+                        rec.unpack_status = f"Unpack failed: {exc}"
+                send_macos_notification("Download complete", rec.dl.filename, sound="Glass")
+            elif rec.dl.expired:
+                send_macos_notification("Link expired — click Refresh", rec.dl.filename, sound="Basso")
+            elif rec.dl.status == "error":
+                send_macos_notification("Download failed", rec.dl.filename, sound="Basso")
         finally:
             self.save_jobs()
 

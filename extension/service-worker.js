@@ -40,6 +40,89 @@ async function getActiveTabInfo() {
   return { tabUrl: "", tabId: null };
 }
 
+async function showInTabToast(tabId, title, subtitle) {
+  try {
+    let targetTabId = tabId;
+    if (!targetTabId) {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      targetTabId = tab && tab.id;
+    }
+    if (!targetTabId) return;
+
+    await chrome.scripting.executeScript({
+      target: { tabId: targetTabId },
+      func: (t, s) => {
+        const hostId = "dl-grabber-toast-host";
+        const prev = document.getElementById(hostId);
+        if (prev) prev.remove();
+
+        const host = document.createElement("div");
+        host.id = hostId;
+        host.style.cssText =
+          "position:fixed;right:20px;bottom:20px;z-index:2147483647;pointer-events:none;";
+        const shadow = host.attachShadow({ mode: "open" });
+
+        const pill = document.createElement("div");
+        pill.style.cssText = [
+          "display:flex",
+          "align-items:center",
+          "gap:10px",
+          "padding:10px 14px",
+          "border-radius:10px",
+          "background:rgba(15,23,42,0.95)",
+          "color:#f8fafc",
+          "border:1px solid #38bdf8",
+          "box-shadow:0 12px 30px rgba(0,0,0,0.45)",
+          "font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif",
+          "font-size:12px",
+          "max-width:320px",
+          "opacity:0",
+          "transform:translateY(10px)",
+          "transition:opacity 0.2s ease, transform 0.2s ease"
+        ].join(";");
+
+        const icon = document.createElement("span");
+        icon.textContent = "⬇";
+        icon.style.cssText =
+          "color:#38bdf8;font-size:15px;font-weight:700;flex-shrink:0;";
+
+        const textWrap = document.createElement("div");
+        textWrap.style.cssText = "min-width:0;";
+
+        const titleEl = document.createElement("div");
+        titleEl.textContent = t;
+        titleEl.style.cssText =
+          "font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+
+        const subEl = document.createElement("div");
+        subEl.textContent = s;
+        subEl.style.cssText =
+          "font-size:11px;color:#94a3b8;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+
+        textWrap.appendChild(titleEl);
+        textWrap.appendChild(subEl);
+        pill.appendChild(icon);
+        pill.appendChild(textWrap);
+        shadow.appendChild(pill);
+        document.documentElement.appendChild(host);
+
+        requestAnimationFrame(() => {
+          pill.style.opacity = "1";
+          pill.style.transform = "translateY(0)";
+        });
+        setTimeout(() => {
+          pill.style.opacity = "0";
+          pill.style.transform = "translateY(8px)";
+          setTimeout(() => host.remove(), 220);
+        }, 3500);
+      },
+      args: [title, subtitle]
+    });
+  } catch {
+    // Fallback quietly on restricted pages (chrome://, Web Store, etc.)
+  }
+}
+
 async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId }) {
   const settings = await getSettings();
   const cookies = await getCookieHeader(url);
@@ -69,12 +152,11 @@ async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId })
         userAgent: navigator.userAgent
       });
       if (swapResp && swapResp.ok) {
-        chrome.notifications.create({
-          type: "basic",
-          iconUrl: "icons/icon-128.png",
-          title: "dl Grabber",
-          message: `Refreshed link and resumed ${pendingSwap.filename || filename || "download"}`
-        });
+        await showInTabToast(
+          tabId,
+          `Resumed: ${pendingSwap.filename || filename || "download"}`,
+          "Link refreshed · dl Grabber"
+        );
         return swapResp;
       }
     }
@@ -96,12 +178,12 @@ async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId })
     throw new Error((resp && resp.error) || "Native host returned an error");
   }
 
-  chrome.notifications.create({
-    type: "basic",
-    iconUrl: "icons/icon-128.png",
-    title: "dl Grabber",
-    message: `Started ${filename || "download"} (${settings.concurrency}x connections)`
-  });
+  const concLabel = settings.concurrency === "auto" ? "Auto concurrency" : `${settings.concurrency}x connections`;
+  await showInTabToast(
+    tabId,
+    `Grabbed: ${filename || "download"}`,
+    `dl Grabber · ${concLabel}`
+  );
 
   return resp;
 }

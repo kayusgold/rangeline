@@ -11,6 +11,9 @@ const DEFAULT_SETTINGS = {
 
 const els = {
   hostStatus: document.getElementById("hostStatus"),
+  settingsToggle: document.getElementById("settingsToggle"),
+  settingsDrawer: document.getElementById("settingsDrawer"),
+  settingsSummary: document.getElementById("settingsSummary"),
   autoIntercept: document.getElementById("autoIntercept"),
   minSizeMB: document.getElementById("minSizeMB"),
   concurrency: document.getElementById("concurrency"),
@@ -27,6 +30,8 @@ const els = {
   cancelSwapBtn: document.getElementById("cancelSwapBtn"),
   downloadsList: document.getElementById("downloadsList")
 };
+
+const openDetailsGids = new Set();
 
 function formatBytes(num) {
   if (!num || num <= 0) return "0 B";
@@ -54,6 +59,15 @@ async function sendHost(payload) {
   return await chrome.runtime.sendNativeMessage(HOST_NAME, payload);
 }
 
+function updateSummaryLine() {
+  const minTxt = Number(els.minSizeMB.value) === 0 ? "All files" : `≥${els.minSizeMB.value} MB`;
+  const concTxt = els.concurrency.value === "auto" ? "Auto" : `${els.concurrency.value}x`;
+  const capVal = Number(els.speedLimitKbps.value || 0);
+  const capTxt = capVal === 0 ? "Unlimited" : `${Math.round(capVal / 1024)} MB/s`;
+  const dirTxt = els.downloadDir.value.trim() || "~/Downloads";
+  els.settingsSummary.textContent = `${concTxt} · ${minTxt} · ${capTxt} · ${dirTxt}`;
+}
+
 async function loadSettings() {
   const data = await chrome.storage.local.get(DEFAULT_SETTINGS);
   const s = { ...DEFAULT_SETTINGS, ...data };
@@ -63,6 +77,7 @@ async function loadSettings() {
   els.speedLimitKbps.value = String(s.speedLimitKbps || 0);
   els.autoUnpack.checked = Boolean(s.autoUnpack);
   els.downloadDir.value = s.downloadDir;
+  updateSummaryLine();
 }
 
 async function saveSettings() {
@@ -74,9 +89,54 @@ async function saveSettings() {
     autoUnpack: els.autoUnpack.checked,
     downloadDir: els.downloadDir.value.trim() || "~/Downloads"
   });
+  updateSummaryLine();
+}
+
+async function startRefreshLink(item) {
+  let refererHost = "";
+  let urlHost = "";
+  try {
+    if (item.referer) refererHost = new URL(item.referer).hostname;
+  } catch {
+    refererHost = "";
+  }
+  try {
+    if (item.url) urlHost = new URL(item.url).hostname;
+  } catch {
+    urlHost = "";
+  }
+
+  let tabId = null;
+  const sameDomain =
+    refererHost &&
+    urlHost &&
+    (refererHost === urlHost ||
+      urlHost.endsWith("." + refererHost) ||
+      refererHost.split(".").slice(-2).join(".") === urlHost.split(".").slice(-2).join("."));
+  if (item.referer && sameDomain) {
+    const tab = await chrome.tabs.create({ url: item.referer });
+    tabId = tab.id;
+  }
+
+  await chrome.storage.local.set({
+    pendingSwap: {
+      gid: item.gid,
+      filename: item.filename,
+      refererHost: sameDomain ? refererHost : "",
+      tabId,
+      expiresAt: Date.now() + 5 * 60 * 1000
+    }
+  });
+  await updateSwapBanner();
+  els.swapUrlInput.focus();
 }
 
 function renderDownloads(items) {
+  // Never blow away the DOM while a ⋮ popover menu is open
+  if (document.querySelector(".card-menu:popover-open")) {
+    return;
+  }
+
   if (!items || items.length === 0) {
     els.downloadsList.innerHTML = `<div class="empty">No active or recent downloads.</div>`;
     chrome.action.setBadgeText({ text: "" });
@@ -101,169 +161,223 @@ function renderDownloads(items) {
     const speedText =
       item.status === "active"
         ? `${formatBytes(item.downloadSpeed)}/s · ${item.connections || 0}x · ETA ${eta}`
-        : item.errorMessage || item.status;
+        : item.status === "error"
+          ? "Failed"
+          : item.status;
     const sizeText = `${formatBytes(item.completedLength)} / ${item.totalLength > 0 ? formatBytes(item.totalLength) : "?"}`;
 
-    const extraNotes = [];
-    if (item.sha256) extraNotes.push(`SHA-256: ${item.sha256.slice(0, 16)}…`);
-    if (item.unpackStatus) extraNotes.push(item.unpackStatus);
+    const menuId = `menu-${item.gid}`;
+    const trigId = `trig-${item.gid}`;
 
-    card.innerHTML = `
-      <div class="card-top">
-        <div class="filename" title="${item.filename}">${item.filename}</div>
-        <span class="badge ${item.status}">${item.status}</span>
-      </div>
-      <div class="progress-track">
-        <div class="progress-fill ${item.status === "complete" ? "complete" : ""}" style="width: ${pct.toFixed(1)}%"></div>
-      </div>
-      <div class="meta-row">
-        <span>${sizeText} (${pct.toFixed(1)}%)</span>
-        <span>${speedText}</span>
-      </div>
-      ${extraNotes.length ? `<div class="extra-info">${extraNotes.join(" · ")}</div>` : ""}
-      <div class="actions"></div>
-    `;
+    // Header row: filename + badge + 1 primary button + ⋮ overflow trigger
+    const top = document.createElement("div");
+    top.className = "card-top";
 
-    const actions = card.querySelector(".actions");
+    const nameEl = document.createElement("div");
+    nameEl.className = "filename";
+    nameEl.title = item.filename;
+    nameEl.textContent = item.filename;
+
+    const badge = document.createElement("span");
+    badge.className = `badge ${item.status}`;
+    badge.textContent = item.status;
+
+    const controls = document.createElement("div");
+    controls.className = "card-controls";
+
+    // Single primary action button
+    const primaryBtn = document.createElement("button");
+    primaryBtn.className = "btn-sm";
+    primaryBtn.type = "button";
 
     if (item.status === "active" || item.status === "waiting") {
-      const pauseBtn = document.createElement("button");
-      pauseBtn.className = "btn-sm";
-      pauseBtn.textContent = "Pause";
-      pauseBtn.addEventListener("click", async () => {
+      primaryBtn.textContent = "Pause";
+      primaryBtn.addEventListener("click", async () => {
         await sendHost({ action: "pause", gid: item.gid });
         await refreshStatus();
       });
-      actions.appendChild(pauseBtn);
-    } else if (item.status === "paused" || item.status === "error") {
-      const resumeBtn = document.createElement("button");
-      resumeBtn.className = "btn-sm";
-      resumeBtn.textContent = "Resume";
-      resumeBtn.addEventListener("click", async () => {
+      controls.appendChild(primaryBtn);
+    } else if (item.status === "paused") {
+      primaryBtn.textContent = "Resume";
+      primaryBtn.addEventListener("click", async () => {
         await sendHost({ action: "resume", gid: item.gid });
         await refreshStatus();
       });
-      actions.appendChild(resumeBtn);
+      controls.appendChild(primaryBtn);
+    } else if (item.status === "error") {
+      primaryBtn.textContent = item.expired ? "Refresh" : "Retry";
+      primaryBtn.addEventListener("click", async () => {
+        if (item.expired) {
+          await startRefreshLink(item);
+        } else {
+          await sendHost({ action: "resume", gid: item.gid });
+          await refreshStatus();
+        }
+      });
+      controls.appendChild(primaryBtn);
+    } else if (item.status === "complete") {
+      primaryBtn.textContent = "Finder";
+      primaryBtn.addEventListener("click", async () => {
+        await sendHost({ action: "open_folder", path: item.path, dir: item.dir });
+      });
+      controls.appendChild(primaryBtn);
+    }
 
-      if (item.expired || item.status === "error") {
-        const refreshBtn = document.createElement("button");
-        refreshBtn.className = "btn-sm";
-        refreshBtn.textContent = "Refresh Link";
-        refreshBtn.title = item.referer
-          ? "Opens source page in Chrome; next download swaps URL and resumes"
-          : "Re-grab link from Chrome to resume existing .dlpart";
-        refreshBtn.addEventListener("click", async () => {
-          let refererHost = "";
-          let urlHost = "";
-          try {
-            if (item.referer) refererHost = new URL(item.referer).hostname;
-          } catch {
-            refererHost = "";
-          }
-          try {
-            if (item.url) urlHost = new URL(item.url).hostname;
-          } catch {
-            urlHost = "";
-          }
+    // ⋮ Overflow Menu Trigger (native commandfor + popover="auto")
+    const dotsBtn = document.createElement("button");
+    dotsBtn.id = trigId;
+    dotsBtn.className = "btn-dots";
+    dotsBtn.type = "button";
+    dotsBtn.setAttribute("aria-haspopup", "menu");
+    dotsBtn.setAttribute("aria-expanded", "false");
+    dotsBtn.setAttribute("commandfor", menuId);
+    dotsBtn.setAttribute("command", "toggle-popover");
+    dotsBtn.title = "More actions";
+    dotsBtn.textContent = "⋮";
+    controls.appendChild(dotsBtn);
 
-          let tabId = null;
-          // Only auto-open referer if it's a valid page and not a mismatched host from another download
-          const sameDomain = refererHost && urlHost && (
-            refererHost === urlHost ||
-            urlHost.endsWith("." + refererHost) ||
-            refererHost.split(".").slice(-2).join(".") === urlHost.split(".").slice(-2).join(".")
-          );
-          if (item.referer && sameDomain) {
-            const tab = await chrome.tabs.create({ url: item.referer });
-            tabId = tab.id;
-          }
+    const popover = document.createElement("div");
+    popover.id = menuId;
+    popover.className = "card-menu";
+    popover.setAttribute("popover", "auto");
+    popover.addEventListener("toggle", (e) => {
+      dotsBtn.setAttribute("aria-expanded", e.newState === "open" ? "true" : "false");
+    });
 
-          await chrome.storage.local.set({
-            pendingSwap: {
-              gid: item.gid,
-              filename: item.filename,
-              refererHost: sameDomain ? refererHost : "",
-              tabId,
-              expiresAt: Date.now() + 5 * 60 * 1000
-            }
-          });
-          await updateSwapBanner();
-          els.swapUrlInput.focus();
-        });
-        actions.appendChild(refreshBtn);
-      }
+    const menuList = document.createElement("div");
+    menuList.className = "menu-list";
+    menuList.setAttribute("focusgroup", "menu nomemory");
+    menuList.setAttribute("aria-labelledby", trigId);
+
+    const addMenuItem = (label, onClick, danger = false) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = danger ? "menu-item danger" : "menu-item";
+      btn.textContent = label;
+      btn.addEventListener("click", async () => {
+        popover.hidePopover();
+        await onClick();
+      });
+      menuList.appendChild(btn);
+    };
+
+    if (item.status === "error" && !item.expired) {
+      addMenuItem("Refresh Link", () => startRefreshLink(item));
+    } else if (item.status === "error" && item.expired) {
+      addMenuItem("Retry Same URL", async () => {
+        await sendHost({ action: "resume", gid: item.gid });
+        await refreshStatus();
+      });
+    }
+
+    if (item.url) {
+      addMenuItem("Copy URL", async () => {
+        try {
+          await navigator.clipboard.writeText(item.url);
+        } catch {
+          // ignore
+        }
+      });
+    }
+
+    if (item.gid || item.url) {
+      addMenuItem("Open Terminal TUI", () =>
+        sendHost({ action: "open_terminal", gid: item.gid, url: item.url, dir: item.dir })
+      );
     }
 
     if (item.status === "complete") {
       if (!item.sha256) {
-        const verifyBtn = document.createElement("button");
-        verifyBtn.className = "btn-sm";
-        verifyBtn.textContent = "SHA-256";
-        verifyBtn.addEventListener("click", async () => {
-          verifyBtn.textContent = "Hashing…";
+        addMenuItem("Verify SHA-256", async () => {
           await sendHost({ action: "verify", gid: item.gid });
           await refreshStatus();
         });
-        actions.appendChild(verifyBtn);
       }
-
       if (/\.(zip|rar|tar|tgz|tar\.gz|tar\.bz2|tar\.xz)$/i.test(item.filename)) {
-        const unpackBtn = document.createElement("button");
-        unpackBtn.className = "btn-sm";
-        unpackBtn.textContent = "Unpack";
-        unpackBtn.addEventListener("click", async () => {
-          unpackBtn.textContent = "Unpacking…";
+        addMenuItem("Unpack Archive", async () => {
           await sendHost({ action: "unpack", gid: item.gid });
           await refreshStatus();
         });
-        actions.appendChild(unpackBtn);
       }
+    } else {
+      addMenuItem("Show in Finder", () =>
+        sendHost({ action: "open_folder", path: item.path, dir: item.dir })
+      );
     }
 
-    const folderBtn = document.createElement("button");
-    folderBtn.className = "btn-sm";
-    folderBtn.textContent = "Finder";
-    folderBtn.addEventListener("click", async () => {
-      await sendHost({ action: "open_folder", path: item.path, dir: item.dir });
-    });
-    actions.appendChild(folderBtn);
+    const sep = document.createElement("div");
+    sep.className = "menu-sep";
+    menuList.appendChild(sep);
 
-    if (item.url) {
-      const copyBtn = document.createElement("button");
-      copyBtn.className = "btn-sm";
-      copyBtn.textContent = "Copy URL";
-      copyBtn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(item.url);
-          copyBtn.textContent = "Copied!";
-          setTimeout(() => {
-            copyBtn.textContent = "Copy URL";
-          }, 1200);
-        } catch {
-          // ignore clipboard errors
-        }
+    addMenuItem(
+      "Remove",
+      async () => {
+        openDetailsGids.delete(item.gid);
+        await sendHost({ action: "remove", gid: item.gid });
+        await refreshStatus();
+      },
+      true
+    );
+
+    popover.appendChild(menuList);
+    controls.appendChild(popover);
+
+    top.appendChild(nameEl);
+    top.appendChild(badge);
+    top.appendChild(controls);
+    card.appendChild(top);
+
+    // Progress bar + meta row
+    const track = document.createElement("div");
+    track.className = "progress-track";
+    const fill = document.createElement("div");
+    fill.className = `progress-fill ${item.status === "complete" ? "complete" : ""}`;
+    fill.style.width = `${pct.toFixed(1)}%`;
+    track.appendChild(fill);
+    card.appendChild(track);
+
+    const meta = document.createElement("div");
+    meta.className = "meta-row";
+    meta.innerHTML = `<span>${sizeText} (${pct.toFixed(1)}%)</span><span>${speedText}</span>`;
+    card.appendChild(meta);
+
+    // Collapsible details if error, sha256, or unpackStatus exists
+    if (item.errorMessage || item.sha256 || item.unpackStatus) {
+      const det = document.createElement("details");
+      det.className = "card-details";
+      if (openDetailsGids.has(item.gid) || item.status === "error") {
+        det.open = true;
+      }
+      det.addEventListener("toggle", () => {
+        if (det.open) openDetailsGids.add(item.gid);
+        else openDetailsGids.delete(item.gid);
       });
-      actions.appendChild(copyBtn);
-    }
 
-    if (item.gid || item.url) {
-      const termBtn = document.createElement("button");
-      termBtn.className = "btn-sm";
-      termBtn.textContent = "Terminal TUI";
-      termBtn.addEventListener("click", async () => {
-        await sendHost({ action: "open_terminal", gid: item.gid, url: item.url, dir: item.dir });
-      });
-      actions.appendChild(termBtn);
-    }
+      const sum = document.createElement("summary");
+      sum.textContent = item.errorMessage ? "Error details" : "Details";
+      det.appendChild(sum);
 
-    const removeBtn = document.createElement("button");
-    removeBtn.className = "btn-sm";
-    removeBtn.textContent = "Remove";
-    removeBtn.addEventListener("click", async () => {
-      await sendHost({ action: "remove", gid: item.gid });
-      await refreshStatus();
-    });
-    actions.appendChild(removeBtn);
+      const body = document.createElement("div");
+      body.className = "details-body";
+      if (item.errorMessage) {
+        const errDiv = document.createElement("div");
+        errDiv.className = "err-text";
+        errDiv.textContent = item.errorMessage;
+        body.appendChild(errDiv);
+      }
+      if (item.sha256) {
+        const hashDiv = document.createElement("div");
+        hashDiv.textContent = `SHA-256: ${item.sha256}`;
+        body.appendChild(hashDiv);
+      }
+      if (item.unpackStatus) {
+        const upDiv = document.createElement("div");
+        upDiv.textContent = item.unpackStatus;
+        body.appendChild(upDiv);
+      }
+      det.appendChild(body);
+      card.appendChild(det);
+    }
 
     els.downloadsList.appendChild(card);
   }
@@ -298,6 +412,11 @@ async function refreshStatus() {
     els.downloadsList.innerHTML = `<div class="empty">Run <code>install_host.py</code> to connect Chrome to dl.</div>`;
   }
 }
+
+els.settingsToggle.addEventListener("click", () => {
+  const isHidden = els.settingsDrawer.classList.toggle("hidden");
+  els.settingsToggle.setAttribute("aria-expanded", String(!isHidden));
+});
 
 els.autoIntercept.addEventListener("change", saveSettings);
 els.minSizeMB.addEventListener("change", saveSettings);
