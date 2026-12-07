@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200" fill="none">
+  <rect width="800" height="200" rx="20" fill="#101820"/>
+  <rect x="1.5" y="1.5" width="797" height="197" rx="18.5" stroke="#182631" stroke-width="3"/>
+  <!-- Logo mark -->
+  <g transform="translate(48, 36)">
+    <rect width="128" height="128" rx="28" fill="#182631"/>
+    <rect x="24" y="28" width="44" height="12" rx="6" fill="#16BCE8"/>
+    <rect x="74" y="28" width="26" height="12" rx="6" fill="#38D6A5"/>
+    <rect x="24" y="50" width="24" height="12" rx="6" fill="#16BCE8" fill-opacity="0.75"/>
+    <rect x="54" y="50" width="46" height="12" rx="6" fill="#16BCE8"/>
+    <rect x="24" y="72" width="52" height="12" rx="6" fill="#16BCE8"/>
+    <rect x="24" y="28" width="14" height="72" rx="7" fill="#F8FAFC"/>
+    <path d="M62 72L92 100M92 100H72M92 100V80" stroke="#38D6A5" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <!-- Wordmark -->
+  <text x="208" y="98" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Space Grotesk', 'Segoe UI', sans-serif" font-size="52" font-weight="800" letter-spacing="-1">RANGELINE</text>
+  <text x="210" y="134" fill="#16BCE8" font-family="ui-monospace, 'JetBrains Mono', monospace" font-size="18" font-weight="600" letter-spacing="1.5">EVERY BYTE. AT FULL SPEED.</text>
+  <text x="210" y="162" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="14">Adaptive work-stealing downloader for Terminal (dl) &amp; Browser</text>
+</svg>

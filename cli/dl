@@ -248,14 +248,14 @@ class TerminalUI:
         sep_border = c(f"├{'─' * (box_w - 2)}┤", GRAY, self.color)
         bot_border = c(f"╰{'─' * (box_w - 2)}╯", GRAY, self.color)
 
-        title_left = f"dl v{VERSION} · {engine_label}"
+        title_left = f"Rangeline · dl v{VERSION} · {engine_label}"
         if caffeinate_on:
             title_left += " · awake"
         status_badge = f"● {status}"
         gap = max(1, inner_w - len(title_left) - len(status_badge))
         header_vis = len(title_left) + gap + len(status_badge)
         header_colored = (
-            c(f"dl v{VERSION}", BOLD + WHITE, self.color)
+            c(f"Rangeline · dl v{VERSION}", BOLD + WHITE, self.color)
             + c(f" · {engine_label}", DIM, self.color)
             + (c(" · awake", DIM, self.color) if caffeinate_on else "")
             + (" " * gap)
@@ -881,7 +881,7 @@ def _ask_yes_no(prompt: str, default: bool = True, color: bool = True) -> bool:
 def prompt_interactive(args: argparse.Namespace) -> bool:
     color = supports_color()
     print()
-    print(c(f"╭─ dl v{VERSION} · Interactive Setup ─╮", BRIGHT_CYAN, color))
+    print(c(f"╭─ Rangeline · dl v{VERSION} · Interactive Setup ─╮", BRIGHT_CYAN, color))
     print(c("  Press Enter to accept defaults.", DIM, color))
     print()
 
@@ -1318,7 +1318,7 @@ def run_attach(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dl",
-        description="Resumable multi-connection downloader with live terminal UI.",
+        description="Rangeline (dl) — Every byte. At full speed. Adaptive work-stealing downloader.",
     )
     parser.add_argument("url", nargs="?", help="URL to download (omit or use -i for interactive mode)")
     parser.add_argument("-i", "--interactive", action="store_true", help="Prompt interactively for URL and options")

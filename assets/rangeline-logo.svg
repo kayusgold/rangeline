@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="28" fill="#101820"/>
+  <rect x="2" y="2" width="124" height="124" rx="26" stroke="#182631" stroke-width="4"/>
+  <!-- Three segmented streams converging into a bold R / downward vector -->
+  <rect x="24" y="28" width="44" height="12" rx="6" fill="#16BCE8"/>
+  <rect x="74" y="28" width="26" height="12" rx="6" fill="#38D6A5"/>
+  <rect x="24" y="50" width="24" height="12" rx="6" fill="#16BCE8" fill-opacity="0.75"/>
+  <rect x="54" y="50" width="46" height="12" rx="6" fill="#16BCE8"/>
+  <rect x="24" y="72" width="52" height="12" rx="6" fill="#16BCE8"/>
+  <!-- Vertical stem + converging downward stream -->
+  <rect x="24" y="28" width="14" height="72" rx="7" fill="#F8FAFC"/>
+  <path d="M62 72L92 100M92 100H72M92 100V80" stroke="#38D6A5" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

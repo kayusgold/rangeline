@@ -90,12 +90,12 @@ def send_notification(subtitle: str, message: str, sound: str = "Glass") -> None
         if system == "Darwin":
             script = (
                 f'display notification {json.dumps(message)} '
-                f'with title "dl Grabber" subtitle {json.dumps(subtitle)} '
+                f'with title "Rangeline" subtitle {json.dumps(subtitle)} '
                 f'sound name {json.dumps(sound)}'
             )
             subprocess.Popen(["/usr/bin/osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif system == "Linux" and shutil.which("notify-send"):
-            subprocess.Popen(["notify-send", f"dl Grabber — {subtitle}", message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(["notify-send", f"Rangeline — {subtitle}", message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         pass
 

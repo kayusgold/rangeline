@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "dl Grabber — Resumable Downloader",
-  "version": "1.0.0",
-  "description": "Intercepts Chrome downloads and routes them through dl (aria2c) with auto-resume, multi-connection speed, and live progress.",
+  "name": "Rangeline — Adaptive Downloader",
+  "version": "2.0.0",
+  "description": "Every byte. At full speed. Adaptive work-stealing downloader for Chrome, Edge, Brave, and Firefox.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnx0giIiqyU6WlS3gsoEdy3bFNvS4brL3CALOHWcMff5e7uhSPEGij+UFmwWMe7Yebp78Cp7ehTsNxOeWsE7WI8hLMandzefJtcad6F0ZqwP6LcmcYM9GXS7VkdijRogZp6duFEeqJ92fmIpSNWGRvphuVEDVXTmgOu0v0gRa7UAp+BybQ0p1hvxfEKC6d2y76pjxSjrJTydkPX0sfS/2cvTMbAy/TjzsVYH5GL4VEgzj7wcDpoWQkqJbs9pfzolbf/4fmPml0xe6DyxF+eAJ4ngcyQWqPcvz9Q/ERVq4nHZJpBx1K9TGSLrcxh3Rai1flGPG5xUDPIzvDZRlfl/yfwIDAQAB",
   "icons": {
     "16": "icons/icon-16.png",
@@ -27,7 +27,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "dl Grabber",
+    "default_title": "Rangeline",
     "default_icon": {
       "16": "icons/icon-16.png",
       "48": "icons/icon-48.png",

@@ -145,7 +145,7 @@ function renderDownloads(items) {
 
   const activeCount = items.filter((i) => i.status === "active" || i.status === "waiting").length;
   chrome.action.setBadgeText({ text: activeCount > 0 ? String(activeCount) : "" });
-  chrome.action.setBadgeBackgroundColor({ color: "#0284c7" });
+  chrome.action.setBadgeBackgroundColor({ color: "#16BCE8" });
 
   els.downloadsList.innerHTML = "";
   for (const item of items) {
@@ -408,7 +408,7 @@ async function refreshStatus() {
   try {
     const resp = await sendHost({ action: "status" });
     if (resp && resp.ok) {
-      els.hostStatus.textContent = "Connected · work-steal";
+      els.hostStatus.textContent = "Connected · Rangeline";
       els.hostStatus.className = "status-pill online";
       renderDownloads(resp.items || []);
     } else {
@@ -418,7 +418,7 @@ async function refreshStatus() {
   } catch {
     els.hostStatus.textContent = "Host Not Installed";
     els.hostStatus.className = "status-pill offline";
-    els.downloadsList.innerHTML = `<div class="empty">Run <code>install_host.py</code> to connect Chrome to dl.</div>`;
+    els.downloadsList.innerHTML = `<div class="empty">Run <code>install_host.py</code> to connect Rangeline.</div>`;
   }
 }
 

@@ -110,7 +110,7 @@ def _open_http_range(
     ssl_ctx = ssl.create_default_context()
     req_headers = dict(headers or {})
     if "User-Agent" not in req_headers:
-        req_headers["User-Agent"] = "dl-grabber/2.0"
+        req_headers["User-Agent"] = "Rangeline/2.0"
     if start is not None:
         if end is not None:
             req_headers["Range"] = f"bytes={start}-{end}"

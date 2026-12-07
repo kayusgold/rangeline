@@ -69,9 +69,9 @@ async function showInTabToast(tabId, title, subtitle) {
           "gap:10px",
           "padding:10px 14px",
           "border-radius:10px",
-          "background:rgba(15,23,42,0.95)",
+          "background:rgba(16,24,32,0.96)",
           "color:#f8fafc",
-          "border:1px solid #38bdf8",
+          "border:1px solid #16bce8",
           "box-shadow:0 12px 30px rgba(0,0,0,0.45)",
           "font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif",
           "font-size:12px",
@@ -84,7 +84,7 @@ async function showInTabToast(tabId, title, subtitle) {
         const icon = document.createElement("span");
         icon.textContent = "⬇";
         icon.style.cssText =
-          "color:#38bdf8;font-size:15px;font-weight:700;flex-shrink:0;";
+          "color:#16bce8;font-size:15px;font-weight:700;flex-shrink:0;";
 
         const textWrap = document.createElement("div");
         textWrap.style.cssText = "min-width:0;";
@@ -155,7 +155,7 @@ async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId })
         await showInTabToast(
           tabId,
           `Resumed: ${pendingSwap.filename || filename || "download"}`,
-          "Link refreshed · dl Grabber"
+          "Link refreshed · Rangeline"
         );
         return swapResp;
       }
@@ -182,7 +182,7 @@ async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId })
   await showInTabToast(
     tabId,
     `Grabbed: ${filename || "download"}`,
-    `dl Grabber · ${concLabel}`
+    `Rangeline · ${concLabel}`
   );
 
   return resp;
@@ -193,7 +193,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "dl-grab-link",
-      title: "Download with dl",
+      title: "Download with Rangeline",
       contexts: ["link"]
     });
   });
