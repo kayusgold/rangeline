@@ -141,6 +141,8 @@ def handle_message(msg: dict) -> dict:
                 "headers": headers,
                 "referer": msg.get("referer") or "",
                 "autoUnpack": bool(msg.get("autoUnpack", False)),
+                "quality": msg.get("quality") or "best",
+                "engine": msg.get("engine"),
             },
         )
 

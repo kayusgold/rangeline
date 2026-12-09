@@ -62,20 +62,31 @@
         </div>
       </div>
       <div class="settings-row">
+        <div class="setting">
+          <label for="quality">Media Quality</label>
+          <select id="quality">
+            <option value="best">Best</option>
+            <option value="1080p">1080p</option>
+            <option value="720p">720p</option>
+            <option value="480p">480p</option>
+            <option value="audio">Audio MP3</option>
+          </select>
+        </div>
         <div class="setting dir-setting">
           <label for="downloadDir">Destination Folder</label>
           <input id="downloadDir" type="text" placeholder="~/Downloads" />
         </div>
         <label class="checkbox-setting">
           <input type="checkbox" id="autoUnpack" />
-          <span>Auto-Unpack</span>
+          <span>Unpack</span>
         </label>
       </div>
     </section>
 
     <form id="addForm" class="add-bar">
-      <input id="urlInput" type="url" placeholder="Paste URL to download with dl…" required />
+      <input id="urlInput" type="url" placeholder="Paste file or social media URL…" required />
       <button type="submit" class="btn-primary">Grab</button>
+      <button id="grabTabBtn" type="button" class="btn-secondary" title="Download video/media from current tab (YouTube, X, TikTok, IG, FB)">This Tab</button>
     </form>
 
     <div id="swapBanner" class="swap-banner hidden">

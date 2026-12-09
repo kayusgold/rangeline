@@ -37,6 +37,9 @@
   - Persists all jobs in `~/.local/share/dl-grabber/jobs.json` across browser restarts, daemon restarts, and reboots.
 - **Expired Link Recovery (`401` / `403` / `410`)**
   - Keeps your existing `.dlpart` progress when a presigned URL expires and provides **Refresh Link** (auto-swap from the source tab or inline paste).
+- **Social Media & Video Downloads (`yt-dlp` + `ffmpeg`)**
+  - Automatically detects **YouTube, X (Twitter), TikTok, Instagram, Facebook, Reddit, Vimeo, and Twitch** URLs.
+  - Supports **Best, 1080p, 720p, 480p, and Audio MP3** quality presets, browser cookie forwarding for private/age-gated posts, right-click **"Download with Rangeline"** on pages/videos/images, and a one-click **This Tab** button in the popup.
 - **Browser Integration (Chrome, Edge, Brave, Chromium, Firefox)**
   - Auto-intercepts downloads above a configurable size threshold (`All`, `10 MB`, `50 MB`, `100 MB`), forwards cookies/referer/user-agent, and adds a right-click **"Download with Rangeline"** menu.
   - Clean popup UI with Midnight + Electric Cyan theme (plus automatic light mode), collapsible **⚙ Settings**, **`⋮` overflow menu**, **Speed Cap**, **SHA-256** verification, **Auto-Unpack** (`.zip`, `.tar.*`, `.rar`), **Copy URL**, and **Open Terminal TUI**.

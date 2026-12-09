@@ -30,6 +30,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from engine.range_engine import RangeDownloader
+from engine.social_engine import SocialDownloader, is_social_url
 
 VERSION = "2.0.0"
 
@@ -1315,6 +1316,144 @@ def run_attach(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def run_social(args: argparse.Namespace) -> int:
+    """Run SocialDownloader (yt-dlp + ffmpeg) with live TerminalUI."""
+    dest_dir = str(Path(args.dir).expanduser().resolve())
+    os.makedirs(dest_dir, exist_ok=True)
+
+    caffeinate_proc = None
+    caffeinate_on = not args.no_sleep_prevent and shutil.which("caffeinate") is not None
+    if caffeinate_on:
+        caffeinate_proc = subprocess.Popen(
+            ["caffeinate", "-i", "-w", str(os.getpid())],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    dl = SocialDownloader(
+        url=args.url,
+        dest_dir=dest_dir,
+        filename=args.output,
+        quality=args.quality,
+        cookies_from_browser=args.cookies_from_browser,
+        concurrency=4 if str(args.concurrency).lower() == "auto" else args.concurrency,
+    )
+
+    worker_thread = threading.Thread(target=dl.run, daemon=True)
+    worker_thread.start()
+
+    start_time = time.monotonic()
+    peak_speed = 0.0
+    spark: deque[float] = deque(maxlen=40)
+    interrupted = False
+
+    def handle_sigint(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+        dl.pause()
+
+    old_sigint = signal.signal(signal.SIGINT, handle_sigint)
+    exit_code = 0
+
+    try:
+        with TerminalUI(plain=args.plain) as ui:
+            while True:
+                elapsed = max(0.01, time.monotonic() - start_time)
+                speed = float(dl.current_speed or 0)
+                if speed > peak_speed:
+                    peak_speed = speed
+                spark.append(speed)
+                avg_speed = dl.completed_bytes / elapsed if dl.completed_bytes > 0 else 0.0
+                eng_label = f"social · {dl.quality}"
+
+                if interrupted:
+                    worker_thread.join(timeout=2.0)
+                    ui.render(
+                        filename=dl.filename,
+                        dest_dir=dest_dir,
+                        engine_label=eng_label,
+                        status="Paused",
+                        status_tone="warn",
+                        completed=dl.completed_bytes,
+                        total=dl.total_size,
+                        speed=0.0,
+                        avg_speed=avg_speed,
+                        peak_speed=peak_speed,
+                        connections=0,
+                        elapsed=elapsed,
+                        spark=spark,
+                        caffeinate_on=caffeinate_on,
+                        note="Paused cleanly — re-run the same command to resume",
+                    )
+                    exit_code = 130
+                    break
+
+                if not worker_thread.is_alive():
+                    if dl.status == "completed":
+                        ui.render(
+                            filename=dl.filename,
+                            dest_dir=dest_dir,
+                            engine_label=eng_label,
+                            status="Completed",
+                            status_tone="ok",
+                            completed=dl.completed_bytes,
+                            total=dl.total_size or dl.completed_bytes,
+                            speed=0.0,
+                            avg_speed=avg_speed,
+                            peak_speed=peak_speed,
+                            connections=0,
+                            elapsed=elapsed,
+                            spark=spark,
+                            caffeinate_on=caffeinate_on,
+                            note=f"Saved to {dl.final_path}",
+                        )
+                        exit_code = 0
+                    else:
+                        ui.render(
+                            filename=dl.filename,
+                            dest_dir=dest_dir,
+                            engine_label=eng_label,
+                            status="Error",
+                            status_tone="err",
+                            completed=dl.completed_bytes,
+                            total=dl.total_size,
+                            speed=0.0,
+                            avg_speed=avg_speed,
+                            peak_speed=peak_speed,
+                            connections=0,
+                            elapsed=elapsed,
+                            spark=spark,
+                            caffeinate_on=caffeinate_on,
+                            note=dl.error_message or "Social download failed",
+                        )
+                        exit_code = 1
+                    break
+
+                ui.render(
+                    filename=dl.filename,
+                    dest_dir=dest_dir,
+                    engine_label=eng_label,
+                    status="Downloading" if dl.completed_bytes > 0 else "Extracting",
+                    status_tone="active" if dl.completed_bytes > 0 else "warn",
+                    completed=dl.completed_bytes,
+                    total=dl.total_size,
+                    speed=speed,
+                    avg_speed=avg_speed,
+                    peak_speed=peak_speed,
+                    connections=dl.target_conns,
+                    elapsed=elapsed,
+                    spark=spark,
+                    caffeinate_on=caffeinate_on,
+                )
+                time.sleep(0.25 if not args.plain else 1.0)
+    finally:
+        signal.signal(signal.SIGINT, old_sigint)
+        if caffeinate_proc and caffeinate_proc.poll() is None:
+            caffeinate_proc.terminate()
+
+    return exit_code
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dl",
@@ -1330,7 +1469,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--retries", type=int, default=0, help="Max retries, 0 = unlimited (default: 0)")
     parser.add_argument("--retry-wait", type=int, default=5, help="Seconds between retries (default: 5)")
     parser.add_argument("--split-size", default="10M", help="Minimum split size for aria2 (default: 10M)")
-    parser.add_argument("--engine", choices=("native", "aria2", "curl"), default="native", help="Download engine (default: native work-stealing)")
+    parser.add_argument("--engine", choices=("native", "social", "aria2", "curl"), default="native", help="Download engine (default: native; auto-uses social for YouTube/X/TikTok/IG/FB)")
+    parser.add_argument("--quality", choices=("best", "1080p", "720p", "480p", "audio"), default="best", help="Quality preset for social media downloads (default: best)")
+    parser.add_argument("--cookies-from-browser", metavar="BROWSER", help="Read cookies from browser (chrome, firefox, safari, edge, brave) for social downloads")
     parser.add_argument("--no-sleep-prevent", action="store_true", help="Do not run caffeinate to keep Mac awake")
     parser.add_argument("--plain", action="store_true", help="Plain text output (no TUI)")
     parser.add_argument("-v", "--version", action="version", version=f"%(prog)s {VERSION}")
@@ -1366,6 +1507,8 @@ def main() -> int:
         return run_curl(args)
     if args.engine == "aria2":
         return run_aria2(args)
+    if args.engine == "social" or is_social_url(args.url):
+        return run_social(args)
     return run_native(args)
 
 

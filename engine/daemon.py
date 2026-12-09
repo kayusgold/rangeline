@@ -26,6 +26,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from engine.range_engine import RangeDownloader
+from engine.social_engine import SocialDownloader, is_social_url
 
 STATE_DIR = Path.home() / ".local" / "share" / "dl-grabber"
 DAEMON_FILE = STATE_DIR / "native_daemon.json"
@@ -50,7 +51,10 @@ class JobRecord:
         cur_bytes = self.dl.completed_bytes
         dt = now - self.last_time
         if dt >= 0.4:
-            self.speed = max(0, int((cur_bytes - self.last_bytes) / dt))
+            if isinstance(self.dl, SocialDownloader) and self.dl.current_speed > 0:
+                self.speed = self.dl.current_speed
+            else:
+                self.speed = max(0, int((cur_bytes - self.last_bytes) / dt))
             self.last_bytes = cur_bytes
             self.last_time = now
 
@@ -184,6 +188,8 @@ class DaemonState:
                     "expired": dl.expired,
                     "auto_unpack": rec.auto_unpack,
                     "unpack_status": rec.unpack_status,
+                    "engine": "social" if isinstance(dl, SocialDownloader) else "native",
+                    "quality": getattr(dl, "quality", "best"),
                 })
         tmp = Path(f"{JOBS_FILE}.tmp")
         tmp.write_text(json.dumps(serialized, indent=2), encoding="utf-8")
@@ -196,13 +202,24 @@ class DaemonState:
                 entries = json.loads(JOBS_FILE.read_text(encoding="utf-8"))
                 for item in entries:
                     gid = item["gid"]
-                    dl = RangeDownloader(
-                        url=item["url"],
-                        dest_dir=item["dest_dir"],
-                        filename=item.get("filename"),
-                        concurrency=item.get("concurrency", "auto"),
-                        headers=item.get("headers") or {},
-                    )
+                    eng = item.get("engine") or ("social" if is_social_url(item["url"]) else "native")
+                    if eng == "social":
+                        dl = SocialDownloader(
+                            url=item["url"],
+                            dest_dir=item["dest_dir"],
+                            filename=item.get("filename"),
+                            quality=item.get("quality", "best"),
+                            headers=item.get("headers") or {},
+                            concurrency=item.get("concurrency", 4),
+                        )
+                    else:
+                        dl = RangeDownloader(
+                            url=item["url"],
+                            dest_dir=item["dest_dir"],
+                            filename=item.get("filename"),
+                            concurrency=item.get("concurrency", "auto"),
+                            headers=item.get("headers") or {},
+                        )
                     saved_status = item.get("status", "paused")
                     if saved_status == "completed" and dl.final_path.exists():
                         dl.status = "completed"
@@ -253,15 +270,7 @@ class DaemonState:
                     )
                     dl.status = "paused"
                     self._hydrate_from_dlstate(dl)
-                    dl.sha256 = item.get("sha256", "")
-                    dl.expired = bool(item.get("expired", False))
-                    rec = JobRecord(
-                        gid,
-                        dl,
-                        referer=item.get("referer", ""),
-                        auto_unpack=bool(item.get("auto_unpack", False)),
-                    )
-                    rec.unpack_status = item.get("unpack_status", "")
+                    rec = JobRecord(gid, dl)
                     self.jobs[gid] = rec
                     known_paths.add(str(final_path))
                 except Exception:
@@ -297,16 +306,30 @@ class DaemonState:
         headers: dict[str, str] | None = None,
         referer: str = "",
         auto_unpack: bool = False,
+        quality: str = "best",
+        engine: str | None = None,
     ) -> str:
         gid = secrets.token_hex(8)
-        dl = RangeDownloader(
-            url=url,
-            dest_dir=dest_dir,
-            filename=filename or None,
-            concurrency=concurrency,
-            headers=headers,
-            max_speed_kbps=self.speed_limit_kbps,
-        )
+        use_social = (engine == "social") or (engine is None and is_social_url(url))
+        if use_social:
+            dl = SocialDownloader(
+                url=url,
+                dest_dir=dest_dir,
+                filename=filename or None,
+                quality=quality,
+                headers=headers,
+                max_speed_kbps=self.speed_limit_kbps,
+                concurrency=concurrency,
+            )
+        else:
+            dl = RangeDownloader(
+                url=url,
+                dest_dir=dest_dir,
+                filename=filename or None,
+                concurrency=concurrency,
+                headers=headers,
+                max_speed_kbps=self.speed_limit_kbps,
+            )
         rec = JobRecord(gid, dl, referer=referer, auto_unpack=auto_unpack)
         with self.lock:
             self.jobs[gid] = rec
@@ -327,15 +350,27 @@ class DaemonState:
                 merged_headers.update(new_headers)
                 if new_headers.get("Referer"):
                     rec.referer = new_headers["Referer"]
-            new_dl = RangeDownloader(
-                url=new_url or old.url,
-                dest_dir=old.dest_dir,
-                filename=old.requested_filename or old.filename,
-                concurrency="auto" if old.auto_mode else old.target_conns,
-                headers=merged_headers,
-                max_speed_kbps=self.speed_limit_kbps,
-            )
-            self._hydrate_from_dlstate(new_dl)
+            target_url = new_url or old.url
+            if isinstance(old, SocialDownloader) or is_social_url(target_url):
+                new_dl = SocialDownloader(
+                    url=target_url,
+                    dest_dir=old.dest_dir,
+                    filename=old.requested_filename,
+                    quality=getattr(old, "quality", "best"),
+                    headers=merged_headers,
+                    max_speed_kbps=self.speed_limit_kbps,
+                    concurrency=old.target_conns,
+                )
+            else:
+                new_dl = RangeDownloader(
+                    url=target_url,
+                    dest_dir=old.dest_dir,
+                    filename=old.requested_filename or old.filename,
+                    concurrency="auto" if old.auto_mode else old.target_conns,
+                    headers=merged_headers,
+                    max_speed_kbps=self.speed_limit_kbps,
+                )
+                self._hydrate_from_dlstate(new_dl)
             rec.dl = new_dl
             rec.last_bytes = new_dl.completed_bytes
             rec.last_time = time.monotonic()
@@ -410,6 +445,8 @@ def make_handler(state: DaemonState):
                     headers=body.get("headers") or {},
                     referer=body.get("referer") or "",
                     auto_unpack=bool(body.get("autoUnpack", False)),
+                    quality=body.get("quality") or "best",
+                    engine=body.get("engine"),
                 )
                 self._send_json(200, {"ok": True, "gid": gid})
                 return

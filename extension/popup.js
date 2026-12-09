@@ -6,6 +6,7 @@ const DEFAULT_SETTINGS = {
   concurrency: "auto",
   speedLimitKbps: 0,
   autoUnpack: false,
+  quality: "best",
   downloadDir: "~/Downloads"
 };
 
@@ -18,10 +19,12 @@ const els = {
   minSizeMB: document.getElementById("minSizeMB"),
   concurrency: document.getElementById("concurrency"),
   speedLimitKbps: document.getElementById("speedLimitKbps"),
+  quality: document.getElementById("quality"),
   autoUnpack: document.getElementById("autoUnpack"),
   downloadDir: document.getElementById("downloadDir"),
   addForm: document.getElementById("addForm"),
   urlInput: document.getElementById("urlInput"),
+  grabTabBtn: document.getElementById("grabTabBtn"),
   clearBtn: document.getElementById("clearBtn"),
   swapBanner: document.getElementById("swapBanner"),
   swapText: document.getElementById("swapText"),
@@ -75,6 +78,7 @@ async function loadSettings() {
   els.minSizeMB.value = String(s.minSizeMB);
   els.concurrency.value = String(s.concurrency);
   els.speedLimitKbps.value = String(s.speedLimitKbps || 0);
+  els.quality.value = s.quality || "best";
   els.autoUnpack.checked = Boolean(s.autoUnpack);
   els.downloadDir.value = s.downloadDir;
   updateSummaryLine();
@@ -86,6 +90,7 @@ async function saveSettings() {
     minSizeMB: Number(els.minSizeMB.value),
     concurrency: els.concurrency.value === "auto" ? "auto" : Number(els.concurrency.value),
     speedLimitKbps: Number(els.speedLimitKbps.value || 0),
+    quality: els.quality.value || "best",
     autoUnpack: els.autoUnpack.checked,
     downloadDir: els.downloadDir.value.trim() || "~/Downloads"
   });
@@ -447,23 +452,46 @@ els.speedLimitKbps.addEventListener("change", async () => {
     // ignore if host offline
   }
 });
+els.quality.addEventListener("change", saveSettings);
 els.autoUnpack.addEventListener("change", saveSettings);
 els.downloadDir.addEventListener("change", saveSettings);
 
-els.addForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const url = els.urlInput.value.trim();
-  if (!url) return;
+async function enqueueUrlFromPopup(url, cookies = "", referer = "") {
   await saveSettings();
   await sendHost({
     action: "enqueue",
     url,
     dir: els.downloadDir.value.trim() || "~/Downloads",
     concurrency: els.concurrency.value === "auto" ? "auto" : Number(els.concurrency.value),
-    autoUnpack: els.autoUnpack.checked
+    autoUnpack: els.autoUnpack.checked,
+    quality: els.quality.value || "best",
+    cookies,
+    referer
   });
-  els.urlInput.value = "";
   await refreshStatus();
+}
+
+els.addForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const url = els.urlInput.value.trim();
+  if (!url) return;
+  els.urlInput.value = "";
+  await enqueueUrlFromPopup(url);
+});
+
+els.grabTabBtn.addEventListener("click", async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !tab.url || (!tab.url.startsWith("http://") && !tab.url.startsWith("https://"))) {
+    return;
+  }
+  let cookies = "";
+  try {
+    const list = await chrome.cookies.getAll({ url: tab.url });
+    cookies = list.map((c) => `${c.name}=${c.value}`).join("; ");
+  } catch {
+    cookies = "";
+  }
+  await enqueueUrlFromPopup(tab.url, cookies, tab.url);
 });
 
 els.clearBtn.addEventListener("click", async () => {

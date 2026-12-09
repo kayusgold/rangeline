@@ -6,6 +6,7 @@ const DEFAULT_SETTINGS = {
   concurrency: "auto",
   speedLimitKbps: 0,
   autoUnpack: false,
+  quality: "best",
   downloadDir: "~/Downloads"
 };
 
@@ -169,6 +170,7 @@ async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId })
     dir: settings.downloadDir,
     concurrency: settings.concurrency,
     autoUnpack: Boolean(settings.autoUnpack),
+    quality: settings.quality || "best",
     cookies,
     referer: pageUrl,
     userAgent: navigator.userAgent
@@ -194,25 +196,42 @@ chrome.runtime.onInstalled.addListener(async () => {
     chrome.contextMenus.create({
       id: "dl-grab-link",
       title: "Download with Rangeline",
-      contexts: ["link"]
+      contexts: ["link", "image", "video", "audio", "page"]
     });
   });
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== "dl-grab-link" || !info.linkUrl) return;
+  if (info.menuItemId !== "dl-grab-link") return;
+  const pageUrl = info.pageUrl || (tab && tab.url) || "";
+  let targetUrl = "";
+
+  if (info.linkUrl) {
+    targetUrl = info.linkUrl;
+  } else if (info.srcUrl && (info.srcUrl.startsWith("http://") || info.srcUrl.startsWith("https://"))) {
+    // For social media <video> tags using blob:, fall back to pageUrl for yt-dlp
+    targetUrl = info.srcUrl;
+  } else {
+    targetUrl = pageUrl;
+  }
+
+  if (!targetUrl || (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://"))) {
+    return;
+  }
+
   try {
     await enqueueDownload({
-      url: info.linkUrl,
+      url: targetUrl,
       filename: "",
-      referer: info.pageUrl || (tab && tab.url) || "",
+      referer: pageUrl,
+      sourcePageUrl: pageUrl,
       tabId: tab && tab.id
     });
   } catch (err) {
     chrome.notifications.create({
       type: "basic",
       iconUrl: "icons/icon-128.png",
-      title: "dl Grabber Error",
+      title: "Rangeline Error",
       message: String(err.message || err)
     });
   }
