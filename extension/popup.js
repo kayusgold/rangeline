@@ -6,6 +6,7 @@ const DEFAULT_SETTINGS = {
   concurrency: "auto",
   speedLimitKbps: 0,
   autoUnpack: false,
+  showInPageButton: true,
   quality: "best",
   downloadDir: "~/Downloads"
 };
@@ -21,10 +22,13 @@ const els = {
   speedLimitKbps: document.getElementById("speedLimitKbps"),
   quality: document.getElementById("quality"),
   autoUnpack: document.getElementById("autoUnpack"),
+  showInPageButton: document.getElementById("showInPageButton"),
   downloadDir: document.getElementById("downloadDir"),
   addForm: document.getElementById("addForm"),
   urlInput: document.getElementById("urlInput"),
   grabTabBtn: document.getElementById("grabTabBtn"),
+  probeQualitiesBtn: document.getElementById("probeQualitiesBtn"),
+  qualityPicker: document.getElementById("qualityPicker"),
   clearBtn: document.getElementById("clearBtn"),
   swapBanner: document.getElementById("swapBanner"),
   swapText: document.getElementById("swapText"),
@@ -80,6 +84,7 @@ async function loadSettings() {
   els.speedLimitKbps.value = String(s.speedLimitKbps || 0);
   els.quality.value = s.quality || "best";
   els.autoUnpack.checked = Boolean(s.autoUnpack);
+  els.showInPageButton.checked = Boolean(s.showInPageButton);
   els.downloadDir.value = s.downloadDir;
   updateSummaryLine();
 }
@@ -92,6 +97,7 @@ async function saveSettings() {
     speedLimitKbps: Number(els.speedLimitKbps.value || 0),
     quality: els.quality.value || "best",
     autoUnpack: els.autoUnpack.checked,
+    showInPageButton: els.showInPageButton.checked,
     downloadDir: els.downloadDir.value.trim() || "~/Downloads"
   });
   updateSummaryLine();
@@ -454,9 +460,10 @@ els.speedLimitKbps.addEventListener("change", async () => {
 });
 els.quality.addEventListener("change", saveSettings);
 els.autoUnpack.addEventListener("change", saveSettings);
+els.showInPageButton.addEventListener("change", saveSettings);
 els.downloadDir.addEventListener("change", saveSettings);
 
-async function enqueueUrlFromPopup(url, cookies = "", referer = "") {
+async function enqueueUrlFromPopup(url, cookies = "", referer = "", qualityOverride = null) {
   await saveSettings();
   await sendHost({
     action: "enqueue",
@@ -464,7 +471,7 @@ async function enqueueUrlFromPopup(url, cookies = "", referer = "") {
     dir: els.downloadDir.value.trim() || "~/Downloads",
     concurrency: els.concurrency.value === "auto" ? "auto" : Number(els.concurrency.value),
     autoUnpack: els.autoUnpack.checked,
-    quality: els.quality.value || "best",
+    quality: qualityOverride || els.quality.value || "best",
     cookies,
     referer
   });
@@ -476,6 +483,7 @@ els.addForm.addEventListener("submit", async (e) => {
   const url = els.urlInput.value.trim();
   if (!url) return;
   els.urlInput.value = "";
+  els.qualityPicker.classList.add("hidden");
   await enqueueUrlFromPopup(url);
 });
 
@@ -491,7 +499,67 @@ els.grabTabBtn.addEventListener("click", async () => {
   } catch {
     cookies = "";
   }
+  els.qualityPicker.classList.add("hidden");
   await enqueueUrlFromPopup(tab.url, cookies, tab.url);
+});
+
+els.probeQualitiesBtn.addEventListener("click", async () => {
+  let targetUrl = els.urlInput.value.trim();
+  let referer = "";
+  if (!targetUrl) {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab && tab.url && (tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
+      targetUrl = tab.url;
+      referer = tab.url;
+    }
+  }
+  if (!targetUrl) return;
+
+  els.qualityPicker.classList.remove("hidden");
+  els.qualityPicker.innerHTML = `<div class="quality-picker-title">Detecting available qualities…</div>`;
+
+  let cookies = "";
+  try {
+    const list = await chrome.cookies.getAll({ url: targetUrl });
+    cookies = list.map((c) => `${c.name}=${c.value}`).join("; ");
+  } catch {
+    cookies = "";
+  }
+
+  try {
+    const resp = await sendHost({
+      action: "probe_formats",
+      url: targetUrl,
+      cookies,
+      referer,
+      userAgent: navigator.userAgent
+    });
+    if (!resp || !resp.ok || !resp.formats) {
+      els.qualityPicker.innerHTML = `<div class="quality-picker-title">${(resp && resp.error) || "Could not detect qualities"}</div>`;
+      return;
+    }
+    els.qualityPicker.innerHTML = "";
+    const titleEl = document.createElement("div");
+    titleEl.className = "quality-picker-title";
+    titleEl.textContent = resp.title || targetUrl;
+    els.qualityPicker.appendChild(titleEl);
+
+    for (const f of resp.formats) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-sm";
+      const sz = f.size > 0 ? ` (${formatBytes(f.size)})` : "";
+      btn.textContent = `${f.label}${sz}`;
+      btn.addEventListener("click", async () => {
+        els.qualityPicker.classList.add("hidden");
+        els.urlInput.value = "";
+        await enqueueUrlFromPopup(targetUrl, cookies, referer, f.id);
+      });
+      els.qualityPicker.appendChild(btn);
+    }
+  } catch {
+    els.qualityPicker.innerHTML = `<div class="quality-picker-title">Host unavailable</div>`;
+  }
 });
 
 els.clearBtn.addEventListener("click", async () => {

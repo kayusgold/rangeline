@@ -80,6 +80,10 @@
           <input type="checkbox" id="autoUnpack" />
           <span>Unpack</span>
         </label>
+        <label class="checkbox-setting" title="Show floating Rangeline download button on videos">
+          <input type="checkbox" id="showInPageButton" />
+          <span>Page Btn</span>
+        </label>
       </div>
     </section>
 
@@ -87,7 +91,10 @@
       <input id="urlInput" type="url" placeholder="Paste file or social media URL…" required />
       <button type="submit" class="btn-primary">Grab</button>
       <button id="grabTabBtn" type="button" class="btn-secondary" title="Download video/media from current tab (YouTube, X, TikTok, IG, FB)">This Tab</button>
+      <button id="probeQualitiesBtn" type="button" class="btn-secondary" title="Detect available video qualities">▾</button>
     </form>
+
+    <div id="qualityPicker" class="quality-picker hidden"></div>
 
     <div id="swapBanner" class="swap-banner hidden">
       <div class="swap-top">

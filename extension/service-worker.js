@@ -7,6 +7,7 @@ const DEFAULT_SETTINGS = {
   speedLimitKbps: 0,
   autoUnpack: false,
   quality: "best",
+  showInPageButton: true,
   downloadDir: "~/Downloads"
 };
 
@@ -126,10 +127,11 @@ async function showInTabToast(tabId, title, subtitle) {
   }
 }
 
-async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId }) {
+async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId, qualityOverride }) {
   const settings = await getSettings();
   const cookies = await getCookieHeader(url);
   const pageUrl = sourcePageUrl || referer || "";
+  const chosenQuality = qualityOverride || settings.quality || "best";
 
   // Only swap if this download matches the pendingRefresh target (same filename, tab, or referer host)
   const { pendingSwap } = await chrome.storage.local.get("pendingSwap");
@@ -172,7 +174,7 @@ async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId })
     dir: settings.downloadDir,
     concurrency: settings.concurrency,
     autoUnpack: Boolean(settings.autoUnpack),
-    quality: settings.quality || "best",
+    quality: chosenQuality,
     cookies,
     referer: pageUrl,
     userAgent: navigator.userAgent
@@ -191,6 +193,40 @@ async function enqueueDownload({ url, filename, referer, sourcePageUrl, tabId })
 
   return resp;
 }
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || !msg.type) return false;
+  (async () => {
+    try {
+      if (msg.type === "probe_formats") {
+        const cookies = await getCookieHeader(msg.url);
+        const resp = await sendToHost({
+          action: "probe_formats",
+          url: msg.url,
+          cookies,
+          referer: msg.referer || "",
+          userAgent: navigator.userAgent
+        });
+        sendResponse(resp);
+      } else if (msg.type === "grab_media") {
+        const resp = await enqueueDownload({
+          url: msg.url,
+          filename: "",
+          referer: msg.referer || "",
+          sourcePageUrl: msg.referer || "",
+          tabId: sender.tab && sender.tab.id,
+          qualityOverride: msg.quality || "best"
+        });
+        sendResponse(resp);
+      } else {
+        sendResponse({ ok: false, error: "Unknown message type" });
+      }
+    } catch (err) {
+      sendResponse({ ok: false, error: String(err.message || err) });
+    }
+  })();
+  return true;
+});
 
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.storage.local.set(await getSettings());

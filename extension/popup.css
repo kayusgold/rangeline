@@ -302,6 +302,29 @@ body {
   background: var(--panel-hover);
 }
 
+.quality-picker {
+  padding: 6px 14px 8px;
+  background: rgba(24, 38, 49, 0.7);
+  border-bottom: 1px solid var(--panel-border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.quality-picker.hidden {
+  display: none;
+}
+
+.quality-picker-title {
+  width: 100%;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .swap-banner {
   display: flex;
   flex-direction: column;

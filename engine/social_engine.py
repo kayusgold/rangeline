@@ -6,7 +6,9 @@ Supports YouTube, X (Twitter), TikTok, Instagram, Facebook, Reddit, Vimeo, Twitc
 from __future__ import annotations
 
 import glob
+import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -99,6 +101,108 @@ def _write_netscape_cookies(cookie_header: str, url: str) -> str | None:
     return path
 
 
+def probe_social_formats(
+    url: str,
+    cookie_header: str = "",
+    user_agent: str = "",
+    referer: str = "",
+) -> dict:
+    """Query yt-dlp -J to return available video/audio qualities for a URL."""
+    yt_dlp = find_yt_dlp()
+    if not yt_dlp:
+        return {"ok": False, "error": "yt-dlp not found"}
+
+    cmd = [yt_dlp, "-J", "--no-playlist", "--no-warnings"]
+    if user_agent:
+        cmd.extend(["--user-agent", user_agent])
+    if referer:
+        cmd.extend(["--referer", referer])
+
+    cookie_file = None
+    if cookie_header:
+        cookie_file = _write_netscape_cookies(cookie_header, url)
+        if cookie_file:
+            cmd.extend(["--cookies", cookie_file])
+
+    cmd.append(url)
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy")
+    }
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, env=clean_env)
+        if proc.returncode != 0:
+            err = (proc.stderr or "").strip().splitlines()[-1] if proc.stderr else f"yt-dlp exited {proc.returncode}"
+            return {"ok": False, "error": err}
+
+        info = json.loads(proc.stdout)
+        if "entries" in info and info["entries"]:
+            info = info["entries"][0]
+
+        title = (info.get("title") or "Video")[:90]
+        raw_formats = info.get("formats") or []
+
+        best_audio_size = 0
+        for f in raw_formats:
+            if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none"):
+                sz = f.get("filesize") or f.get("filesize_approx") or 0
+                if sz > best_audio_size:
+                    best_audio_size = sz
+
+        by_height: dict[int, dict] = {}
+        for f in raw_formats:
+            h = f.get("height")
+            vcodec = f.get("vcodec")
+            if not h or vcodec in (None, "none"):
+                continue
+            fps = int(round(f.get("fps") or 0))
+            sz = int(f.get("filesize") or f.get("filesize_approx") or 0)
+            has_audio = f.get("acodec") not in (None, "none")
+            total_est = sz + (0 if has_audio else best_audio_size)
+            prev = by_height.get(h)
+            # Prefer higher fps / known size
+            if prev is None or (fps > prev["fps"]) or (fps == prev["fps"] and total_est > prev["size"]):
+                by_height[h] = {"height": int(h), "fps": fps, "size": total_est}
+
+        options: list[dict] = []
+        heights_desc = sorted(by_height.keys(), reverse=True)
+        if heights_desc:
+            top = by_height[heights_desc[0]]
+            top_fps = f"{top['fps']}" if top["fps"] >= 50 else ""
+            options.append({
+                "id": "best",
+                "label": f"Best ({top['height']}p{top_fps})",
+                "size": top["size"],
+            })
+            for h in heights_desc:
+                if h < 144:
+                    continue
+                item = by_height[h]
+                fps_tag = f"{item['fps']}" if item["fps"] >= 50 else ""
+                options.append({
+                    "id": f"{h}p",
+                    "label": f"{h}p{fps_tag}",
+                    "size": item["size"],
+                })
+        else:
+            options.append({"id": "best", "label": "Best Quality", "size": 0})
+
+        options.append({"id": "audio", "label": "Audio Only (MP3)", "size": best_audio_size})
+        return {"ok": True, "title": title, "formats": options}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "Timed out fetching video qualities"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        if cookie_file and os.path.exists(cookie_file):
+            try:
+                os.unlink(cookie_file)
+            except Exception:
+                pass
+
+
 class SocialDownloader:
     """
     yt-dlp + ffmpeg downloader implementing the same interface as RangeDownloader
@@ -183,12 +287,10 @@ class SocialDownloader:
         q = self.quality
         if q == "audio":
             return ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
-        if q == "1080p":
-            return ["-f", "bv*[height<=1080]+ba/b[height<=1080]/b", "--merge-output-format", "mp4"]
-        if q == "720p":
-            return ["-f", "bv*[height<=720]+ba/b[height<=720]/b", "--merge-output-format", "mp4"]
-        if q == "480p":
-            return ["-f", "bv*[height<=480]+ba/b[height<=480]/b", "--merge-output-format", "mp4"]
+        m = re.fullmatch(r"(\d+)p", q)
+        if m:
+            h = int(m.group(1))
+            return ["-f", f"bv*[height<={h}]+ba/b[height<={h}]/b", "--merge-output-format", "mp4"]
         return ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]
 
     def run(self) -> bool:

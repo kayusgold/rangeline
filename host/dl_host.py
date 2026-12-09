@@ -20,6 +20,10 @@ from pathlib import Path
 
 VERSION = "2.0.0"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from engine.social_engine import probe_social_formats
 DAEMON_SCRIPT = PROJECT_ROOT / "engine" / "daemon.py"
 STATE_DIR = Path.home() / ".local" / "share" / "dl-grabber"
 DAEMON_FILE = STATE_DIR / "native_daemon.json"
@@ -105,6 +109,17 @@ def handle_message(msg: dict) -> dict:
             "engine": "work-steal",
             "defaultDir": str(DEFAULT_DOWNLOAD_DIR),
         }
+
+    if action == "probe_formats":
+        url = (msg.get("url") or "").strip()
+        if not url:
+            return {"ok": False, "error": "Missing URL"}
+        return probe_social_formats(
+            url=url,
+            cookie_header=msg.get("cookies") or "",
+            user_agent=msg.get("userAgent") or "",
+            referer=msg.get("referer") or "",
+        )
 
     if action == "enqueue":
         url = (msg.get("url") or "").strip()
