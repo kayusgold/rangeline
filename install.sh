@@ -11,6 +11,7 @@ ln -sf "$REPO_DIR/cli/dl" "$BIN_DIR/dl"
 python3 "$REPO_DIR/host/install_host.py"
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
+  python3 "$REPO_DIR/host/build_macos_notifier.py" || true
   echo ""
   echo "Optional (macOS): To run the background daemon as a persistent LaunchAgent:"
   echo "  python3 \"$REPO_DIR/host/install_launchagent.py\""

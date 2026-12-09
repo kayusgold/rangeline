@@ -88,16 +88,24 @@ class JobRecord:
         }
 
 
-def send_notification(subtitle: str, message: str, sound: str = "Glass") -> None:
+def send_notification(subtitle: str, message: str, sound: str = "Glass", file_path: str = "") -> None:
     system = platform.system()
     try:
         if system == "Darwin":
-            script = (
-                f'display notification {json.dumps(message)} '
-                f'with title "Rangeline" subtitle {json.dumps(subtitle)} '
-                f'sound name {json.dumps(sound)}'
-            )
-            subprocess.Popen(["/usr/bin/osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            notifier_bin = STATE_DIR / "Rangeline.app" / "Contents" / "MacOS" / "Rangeline"
+            if notifier_bin.exists():
+                subprocess.Popen(
+                    [str(notifier_bin), subtitle, message, file_path, sound],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                script = (
+                    f'display notification {json.dumps(message)} '
+                    f'with title "Rangeline" subtitle {json.dumps(subtitle)} '
+                    f'sound name {json.dumps(sound)}'
+                )
+                subprocess.Popen(["/usr/bin/osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif system == "Linux" and shutil.which("notify-send"):
             subprocess.Popen(["notify-send", f"Rangeline — {subtitle}", message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
@@ -288,7 +296,7 @@ class DaemonState:
                         rec.unpack_status = unpack_archive(rec.dl.final_path)
                     except Exception as exc:
                         rec.unpack_status = f"Unpack failed: {exc}"
-                send_notification("Download complete", rec.dl.filename, sound="Glass")
+                send_notification("Download complete", rec.dl.filename, sound="Glass", file_path=str(rec.dl.final_path))
             elif rec.dl.expired:
                 send_notification("Link expired — click Refresh", rec.dl.filename, sound="Basso")
             elif rec.dl.status == "error":
