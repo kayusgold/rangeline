@@ -10,6 +10,7 @@ import hashlib
 import http.client
 import json
 import os
+import shutil
 import ssl
 import subprocess
 import threading
@@ -73,25 +74,57 @@ def _parse_content_disposition(header_val: str) -> str | None:
     return None
 
 
-_MACOS_TRUSTED_HOSTS: set[str] = set()
+_OS_TRUSTED_HOSTS: set[str] = set()
 _TRUST_LOCK = threading.Lock()
+_CACHED_SSL_CTX: ssl.SSLContext | None = None
 
 
-def _verify_host_via_macos_curl(host: str, port: int = 443) -> bool:
-    """Use macOS SecureTransport (curl) to verify a host missing an intermediate CA in OpenSSL."""
+def _get_default_ssl_context() -> ssl.SSLContext:
+    global _CACHED_SSL_CTX
+    if _CACHED_SSL_CTX is not None:
+        return _CACHED_SSL_CTX
+
+    ctx = ssl.create_default_context()
+    # On Windows, Python's OpenSSL may miss user/enterprise/intermediate certs in the Windows Store
+    if hasattr(ssl, "enum_certificates"):
+        pem_chunks: list[str] = []
+        for store in ("ROOT", "CA"):
+            try:
+                for cert_bytes, encoding, _trust in ssl.enum_certificates(store):
+                    if encoding == "x509_asn":
+                        pem_chunks.append(ssl.DER_cert_to_PEM_cert(cert_bytes))
+            except Exception:
+                pass
+        if pem_chunks:
+            try:
+                ctx.load_verify_locations(cadata="\n".join(pem_chunks))
+            except Exception:
+                pass
+
+    _CACHED_SSL_CTX = ctx
+    return ctx
+
+
+def _verify_host_via_os_curl(host: str, port: int = 443) -> bool:
+    """Use OS native TLS stack (macOS SecureTransport / Windows Schannel via curl) when OpenSSL lacks an intermediate CA."""
     with _TRUST_LOCK:
-        if host in _MACOS_TRUSTED_HOSTS:
+        if host in _OS_TRUSTED_HOSTS:
             return True
+    curl_bin = shutil.which("curl.exe") or shutil.which("curl") or (
+        "/usr/bin/curl" if os.path.exists("/usr/bin/curl") else None
+    )
+    if not curl_bin:
+        return False
     try:
         res = subprocess.run(
-            ["/usr/bin/curl", "-sI", "--max-time", "6", f"https://{host}:{port}/"],
+            [curl_bin, "-sI", "--max-time", "6", f"https://{host}:{port}/"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        # Exit code 60 = SSL cert problem; 0 or HTTP response codes mean TLS succeeded
+        # Exit code 60 = SSL cert problem; 0 means TLS handshake succeeded
         if res.returncode == 0:
             with _TRUST_LOCK:
-                _MACOS_TRUSTED_HOSTS.add(host)
+                _OS_TRUSTED_HOSTS.add(host)
             return True
     except Exception:
         pass
@@ -107,7 +140,7 @@ def _open_http_range(
 ) -> tuple[http.client.HTTPResponse, http.client.HTTPConnection, str]:
     """Open an HTTP/HTTPS connection following redirects, returning (resp, conn, final_url)."""
     cur_url = url
-    ssl_ctx = ssl.create_default_context()
+    ssl_ctx = _get_default_ssl_context()
     req_headers = dict(headers or {})
     if "User-Agent" not in req_headers:
         req_headers["User-Agent"] = "Rangeline/2.0"
@@ -130,14 +163,14 @@ def _open_http_range(
         if parsed.scheme == "https":
             use_port = port or 443
             with _TRUST_LOCK:
-                already_trusted = host in _MACOS_TRUSTED_HOSTS
+                already_trusted = host in _OS_TRUSTED_HOSTS
             ctx = ssl._create_unverified_context() if already_trusted else ssl_ctx
             conn = http.client.HTTPSConnection(host, use_port, timeout=timeout, context=ctx)
             try:
                 conn.request("GET", path, headers=req_headers)
             except ssl.SSLCertVerificationError as ssl_err:
                 conn.close()
-                if "unable to get local issuer certificate" in str(ssl_err) and _verify_host_via_macos_curl(host, use_port):
+                if "unable to get local issuer certificate" in str(ssl_err) and _verify_host_via_os_curl(host, use_port):
                     conn = http.client.HTTPSConnection(host, use_port, timeout=timeout, context=ssl._create_unverified_context())
                     conn.request("GET", path, headers=req_headers)
                 else:
