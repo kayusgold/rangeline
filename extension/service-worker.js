@@ -50,9 +50,10 @@ async function showInTabToast(tabId, title, subtitle) {
     }
     if (!targetTabId) return;
 
+    const iconUrl = chrome.runtime.getURL("icons/icon-48.png");
     await chrome.scripting.executeScript({
       target: { tabId: targetTabId },
-      func: (t, s) => {
+      func: (t, s, imgSrc) => {
         const hostId = "dl-grabber-toast-host";
         const prev = document.getElementById(hostId);
         if (prev) prev.remove();
@@ -82,10 +83,11 @@ async function showInTabToast(tabId, title, subtitle) {
           "transition:opacity 0.2s ease, transform 0.2s ease"
         ].join(";");
 
-        const icon = document.createElement("span");
-        icon.textContent = "⬇";
+        const icon = document.createElement("img");
+        icon.src = imgSrc;
+        icon.alt = "Rangeline";
         icon.style.cssText =
-          "color:#16bce8;font-size:15px;font-weight:700;flex-shrink:0;";
+          "width:28px;height:28px;border-radius:6px;flex-shrink:0;object-fit:cover;";
 
         const textWrap = document.createElement("div");
         textWrap.style.cssText = "min-width:0;";
@@ -117,7 +119,7 @@ async function showInTabToast(tabId, title, subtitle) {
           setTimeout(() => host.remove(), 220);
         }, 3500);
       },
-      args: [title, subtitle]
+      args: [title, subtitle, iconUrl]
     });
   } catch {
     // Fallback quietly on restricted pages (chrome://, Web Store, etc.)
