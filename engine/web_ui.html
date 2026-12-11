@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#101820" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>Rangeline Mobile</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.png" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <style>
+      :root {
+        --bg: #101820;
+        --top: #0b1117;
+        --card: #182631;
+        --border: #253646;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --cyan: #16bce8;
+        --green: #38d6a5;
+        --amber: #f4b860;
+        --red: #e66d79;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
+        padding-bottom: env(safe-area-inset-bottom, 16px);
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 16px;
+        background: var(--top);
+        border-bottom: 1px solid var(--border);
+      }
+      .brand { display: flex; align-items: center; gap: 10px; }
+      .brand img { width: 32px; height: 32px; border-radius: 8px; }
+      .brand h1 { margin: 0; font-size: 16px; letter-spacing: -0.01em; }
+      .brand span { font-size: 11px; color: var(--cyan); }
+      .pill {
+        font-size: 11px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(56, 214, 165, 0.14);
+        color: var(--green);
+      }
+      .pill.off { background: rgba(230, 109, 121, 0.14); color: var(--red); }
+      main { max-width: 640px; margin: 0 auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+      .panel {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px;
+      }
+      .row { display: flex; gap: 8px; }
+      input, select {
+        width: 100%;
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-size: 14px;
+        outline: none;
+      }
+      input:focus, select:focus { border-color: var(--cyan); }
+      button {
+        background: var(--cyan);
+        color: #0b1117;
+        border: none;
+        border-radius: 8px;
+        padding: 10px 14px;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button.sec {
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--border);
+        font-weight: 600;
+      }
+      button.danger { color: var(--red); }
+      .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+      .qual-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+      .card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+      .fname { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .badge {
+        font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 5px; text-transform: capitalize;
+        background: rgba(22, 188, 232, 0.16); color: var(--cyan);
+      }
+      .badge.complete { background: rgba(56, 214, 165, 0.16); color: var(--green); }
+      .badge.paused, .badge.waiting { background: rgba(244, 184, 96, 0.16); color: var(--amber); }
+      .badge.error { background: rgba(230, 109, 121, 0.16); color: var(--red); }
+      .bar { height: 6px; background: var(--bg); border-radius: 999px; overflow: hidden; margin-bottom: 8px; }
+      .fill { height: 100%; background: var(--cyan); transition: width 0.2s; }
+      .fill.complete { background: var(--green); }
+      .meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+      .acts { display: flex; flex-wrap: wrap; gap: 6px; }
+      .acts a.btn {
+        display: inline-block;
+        text-decoration: none;
+        background: var(--green);
+        color: #0b1117;
+        border-radius: 8px;
+        padding: 7px 12px;
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .acts button { padding: 7px 10px; font-size: 12px; }
+      .err { font-size: 11px; color: var(--red); margin-top: 6px; word-break: break-word; }
+      .hidden { display: none; }
+      .empty { text-align: center; color: var(--muted); padding: 28px 12px; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <img src="/icon.png" alt="Rangeline" />
+        <div>
+          <h1>Rangeline</h1>
+          <span>Every byte. At full speed.</span>
+        </div>
+      </div>
+      <div id="connPill" class="pill off">Connecting…</div>
+    </header>
+
+    <main>
+      <section id="authPanel" class="panel hidden">
+        <div style="font-weight:600;margin-bottom:8px;">Enter Access Token</div>
+        <form id="authForm" class="row">
+          <input id="tokenInput" type="password" placeholder="Paste token from dl --serve" required />
+          <button type="submit">Connect</button>
+        </form>
+      </section>
+
+      <section class="panel">
+        <form id="grabForm">
+          <div class="row">
+            <input id="urlInput" type="url" placeholder="Paste file or YouTube/X/TikTok/IG/FB URL…" required />
+            <button type="submit">Grab</button>
+          </div>
+          <div class="opts">
+            <select id="qualitySel">
+              <option value="best">Best Quality</option>
+              <option value="1080p">1080p MP4</option>
+              <option value="720p">720p MP4</option>
+              <option value="480p">480p MP4</option>
+              <option value="audio">Audio MP3</option>
+            </select>
+            <button id="probeBtn" type="button" class="sec">Detect Qualities</button>
+          </div>
+          <div id="qualList" class="qual-list hidden"></div>
+        </form>
+      </section>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:0 2px;">
+        <span style="font-size:12px;font-weight:600;color:var(--muted);">DOWNLOADS</span>
+        <button id="clearBtn" type="button" class="sec" style="padding:5px 10px;font-size:11px;">Clear finished</button>
+      </div>
+
+      <section id="list"></section>
+    </main>
+
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("token")) {
+        localStorage.setItem("rangeline_token", params.get("token"));
+        history.replaceState({}, "", window.location.pathname + (params.get("url") ? `?url=${encodeURIComponent(params.get("url"))}` : ""));
+      }
+      let token = localStorage.getItem("rangeline_token") || "";
+
+      const els = {
+        connPill: document.getElementById("connPill"),
+        authPanel: document.getElementById("authPanel"),
+        authForm: document.getElementById("authForm"),
+        tokenInput: document.getElementById("tokenInput"),
+        grabForm: document.getElementById("grabForm"),
+        urlInput: document.getElementById("urlInput"),
+        qualitySel: document.getElementById("qualitySel"),
+        probeBtn: document.getElementById("probeBtn"),
+        qualList: document.getElementById("qualList"),
+        clearBtn: document.getElementById("clearBtn"),
+        list: document.getElementById("list"),
+      };
+
+      if (params.get("url")) {
+        els.urlInput.value = params.get("url");
+      }
+
+      async function api(path, method = "GET", body = null) {
+        const headers = { "X-DL-Token": token };
+        if (body !== null) headers["Content-Type"] = "application/json";
+        const res = await fetch(path, { method, headers, body: body !== null ? JSON.stringify(body) : null });
+        if (res.status === 401) {
+          els.authPanel.classList.remove("hidden");
+          els.connPill.textContent = "Auth required";
+          els.connPill.className = "pill off";
+          throw new Error("Unauthorized");
+        }
+        els.authPanel.classList.add("hidden");
+        return await res.json();
+      }
+
+      function fmtBytes(n) {
+        if (!n || n <= 0) return "0 B";
+        const u = ["B", "KB", "MB", "GB"];
+        let i = 0;
+        while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+        return i === 0 ? `${Math.round(n)} B` : `${n.toFixed(2)} ${u[i]}`;
+      }
+
+      function render(items) {
+        if (!items || !items.length) {
+          els.list.innerHTML = `<div class="empty">No downloads yet. Paste a link above or use Share → Rangeline.</div>`;
+          return;
+        }
+        els.list.innerHTML = "";
+        for (const it of items) {
+          const pct = it.totalLength > 0 ? Math.min(100, (it.completedLength / it.totalLength) * 100) : 0;
+          const card = document.createElement("div");
+          card.className = "panel";
+          card.style.marginBottom = "10px";
+          const speedTxt = it.status === "active" ? `${fmtBytes(it.downloadSpeed)}/s · ${it.connections || 0}x` : it.status;
+          card.innerHTML = `
+            <div class="card-top">
+              <div class="fname">${it.filename}</div>
+              <span class="badge ${it.status}">${it.status}</span>
+            </div>
+            <div class="bar"><div class="fill ${it.status === "complete" ? "complete" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
+            <div class="meta">
+              <span>${fmtBytes(it.completedLength)} / ${it.totalLength > 0 ? fmtBytes(it.totalLength) : "?"} (${pct.toFixed(1)}%)</span>
+              <span>${speedTxt}</span>
+            </div>
+            <div class="acts"></div>
+            ${it.errorMessage ? `<div class="err">${it.errorMessage}</div>` : ""}
+          `;
+          const acts = card.querySelector(".acts");
+
+          if (it.status === "active" || it.status === "waiting") {
+            const b = document.createElement("button");
+            b.className = "sec";
+            b.textContent = "Pause";
+            b.onclick = async () => { await api(`/pause/${it.gid}`, "POST", {}); refresh(); };
+            acts.appendChild(b);
+          } else if (it.status === "paused" || it.status === "error") {
+            const b = document.createElement("button");
+            b.className = "sec";
+            b.textContent = "Resume";
+            b.onclick = async () => { await api(`/resume/${it.gid}`, "POST", {}); refresh(); };
+            acts.appendChild(b);
+          } else if (it.status === "complete") {
+            const a = document.createElement("a");
+            a.className = "btn";
+            a.href = `/download/${it.gid}?token=${encodeURIComponent(token)}`;
+            a.download = it.filename;
+            a.textContent = "Save to Device";
+            acts.appendChild(a);
+          }
+
+          const rem = document.createElement("button");
+          rem.className = "sec danger";
+          rem.textContent = "Remove";
+          rem.onclick = async () => { await api(`/remove/${it.gid}`, "POST", {}); refresh(); };
+          acts.appendChild(rem);
+          els.list.appendChild(card);
+        }
+      }
+
+      async function refresh() {
+        try {
+          const data = await api("/status");
+          els.connPill.textContent = "Connected";
+          els.connPill.className = "pill";
+          render(data.items || []);
+        } catch {}
+      }
+
+      els.authForm.onsubmit = (e) => {
+        e.preventDefault();
+        token = els.tokenInput.value.trim();
+        localStorage.setItem("rangeline_token", token);
+        refresh();
+      };
+
+      els.grabForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const url = els.urlInput.value.trim();
+        if (!url) return;
+        await api("/enqueue", "POST", { url, quality: els.qualitySel.value });
+        els.urlInput.value = "";
+        els.qualList.classList.add("hidden");
+        refresh();
+      };
+
+      els.probeBtn.onclick = async () => {
+        const url = els.urlInput.value.trim();
+        if (!url) return;
+        els.qualList.classList.remove("hidden");
+        els.qualList.innerHTML = `<span style="font-size:12px;color:var(--muted);">Detecting qualities…</span>`;
+        const res = await api("/probe", "POST", { url });
+        if (!res.ok || !res.formats) {
+          els.qualList.innerHTML = `<span style="font-size:12px;color:var(--red);">${res.error || "Probe failed"}</span>`;
+          return;
+        }
+        els.qualList.innerHTML = "";
+        for (const f of res.formats) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "sec";
+          b.style.padding = "6px 10px";
+          b.style.fontSize = "12px";
+          b.textContent = f.size > 0 ? `${f.label} (${fmtBytes(f.size)})` : f.label;
+          b.onclick = async () => {
+            els.qualList.classList.add("hidden");
+            await api("/enqueue", "POST", { url, quality: f.id });
+            els.urlInput.value = "";
+            refresh();
+          };
+          els.qualList.appendChild(b);
+        }
+      };
+
+      els.clearBtn.onclick = async () => { await api("/clear", "POST", {}); refresh(); };
+
+      refresh();
+      setInterval(refresh, 1000);
+    </script>
+  </body>
+</html>

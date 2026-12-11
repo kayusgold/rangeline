@@ -97,9 +97,21 @@ dl -d ~/Downloads -o archive.rar -c 6 "https://example.com/?download_file=123"
 # Attach Terminal TUI to an active browser download
 dl --attach <gid>
 
+# Start Mobile Web UI & remote server for iPhone / Android
+dl --serve --port 9696
+
 # Use optional aria2 or curl engine
 dl --engine aria2 "https://example.com/file.iso"
 ```
+
+---
+
+## iPhone & Android (Mobile Web UI & Share Sheet)
+
+Run `dl --serve` on your Mac/PC/server to start the mobile-first PWA (`http://<LAN-IP>:9696/?token=...`):
+- **iPhone (iOS Safari):** Open the URL → **Share → Add to Home Screen**, or create an Apple Shortcut (`Receive URLs from Share Sheet` → `Open URL` `http://<LAN-IP>:9696/?token=<TOKEN>&url=[Shortcut Input]`).
+- **Android (Chrome):** Open the URL → **Install App** (registers as a native Android Share Target).
+- Completed files can be downloaded directly to your phone with **Save to Device**.
 
 ---
 

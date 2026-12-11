@@ -6,7 +6,9 @@ Bound strictly to 127.0.0.1 with a random per-session token.
 
 from __future__ import annotations
 
+import argparse
 import json
+import mimetypes
 import os
 import platform
 import secrets
@@ -17,6 +19,7 @@ import sys
 import tarfile
 import threading
 import time
+import urllib.parse
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,11 +29,14 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from engine.range_engine import RangeDownloader
-from engine.social_engine import SocialDownloader, is_social_url
+from engine.social_engine import SocialDownloader, is_social_url, probe_social_formats
 
 STATE_DIR = Path.home() / ".local" / "share" / "dl-grabber"
 DAEMON_FILE = STATE_DIR / "native_daemon.json"
 JOBS_FILE = STATE_DIR / "jobs.json"
+REMOTE_TOKEN_FILE = STATE_DIR / "remote_token.txt"
+WEB_UI_FILE = PROJECT_ROOT / "engine" / "web_ui.html"
+ICON_FILE = PROJECT_ROOT / "extension" / "icons" / "icon-128.png"
 DEFAULT_DOWNLOAD_DIR = Path.home() / "Downloads"
 
 
@@ -395,15 +401,26 @@ def make_handler(state: DaemonState):
             return
 
         def _auth_ok(self) -> bool:
-            return self.headers.get("X-DL-Token") == state.secret
+            if self.headers.get("X-DL-Token") == state.secret:
+                return True
+            auth = self.headers.get("Authorization") or ""
+            if auth.startswith("Bearer ") and auth[7:].strip() == state.secret:
+                return True
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if (qs.get("token") or [""])[0] == state.secret:
+                return True
+            return False
 
-        def _send_json(self, code: int, obj: dict) -> None:
-            data = json.dumps(obj).encode("utf-8")
+        def _send_bytes(self, code: int, content_type: str, data: bytes) -> None:
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+
+        def _send_json(self, code: int, obj: dict) -> None:
+            self._send_bytes(code, "application/json", json.dumps(obj).encode("utf-8"))
 
         def _read_json(self) -> dict:
             length = int(self.headers.get("Content-Length") or 0)
@@ -412,25 +429,74 @@ def make_handler(state: DaemonState):
             return json.loads(self.rfile.read(length).decode("utf-8"))
 
         def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            route = parsed.path
+
+            # Public static UI & PWA assets (API calls still require token)
+            if route == "/" and WEB_UI_FILE.exists():
+                self._send_bytes(200, "text/html; charset=utf-8", WEB_UI_FILE.read_bytes())
+                return
+            if route == "/icon.png" and ICON_FILE.exists():
+                self._send_bytes(200, "image/png", ICON_FILE.read_bytes())
+                return
+            if route == "/manifest.webmanifest":
+                manifest = {
+                    "name": "Rangeline",
+                    "short_name": "Rangeline",
+                    "start_url": "/",
+                    "display": "standalone",
+                    "background_color": "#101820",
+                    "theme_color": "#101820",
+                    "icons": [{"src": "/icon.png", "sizes": "128x128", "type": "image/png"}],
+                    "share_target": {
+                        "action": "/",
+                        "method": "GET",
+                        "params": {"url": "url", "text": "url", "title": "title"},
+                    },
+                }
+                self._send_bytes(200, "application/manifest+json", json.dumps(manifest).encode("utf-8"))
+                return
+
             if not self._auth_ok():
                 self._send_json(401, {"ok": False, "error": "Unauthorized"})
                 return
-            if self.path == "/health":
+            if route == "/health":
                 self._send_json(200, {"ok": True, "version": "2.0.0"})
                 return
-            if self.path == "/status":
+            if route == "/status":
                 with state.lock:
                     items = [rec.to_dict() for rec in reversed(list(state.jobs.values()))]
                 self._send_json(200, {"ok": True, "items": items})
                 return
-            if self.path.startswith("/status/"):
-                gid = self.path.split("/status/", 1)[1]
+            if route.startswith("/status/"):
+                gid = route.split("/status/", 1)[1]
                 with state.lock:
                     rec = state.jobs.get(gid)
                 if not rec:
                     self._send_json(404, {"ok": False, "error": "Not found"})
                     return
                 self._send_json(200, {"ok": True, "item": rec.to_dict()})
+                return
+            if route.startswith("/download/"):
+                gid = route.split("/download/", 1)[1]
+                with state.lock:
+                    rec = state.jobs.get(gid)
+                if not rec or not rec.dl.final_path.exists():
+                    self._send_json(404, {"ok": False, "error": "File not found"})
+                    return
+                fp = rec.dl.final_path
+                ctype, _ = mimetypes.guess_type(str(fp))
+                self.send_response(200)
+                self.send_header("Content-Type", ctype or "application/octet-stream")
+                self.send_header("Content-Length", str(fp.stat().st_size))
+                self.send_header("Content-Disposition", f'attachment; filename="{fp.name}"')
+                self.end_headers()
+                with open(fp, "rb") as f:
+                    while True:
+                        buf = f.read(256 * 1024)
+                        if not buf:
+                            break
+                        self.wfile.write(buf)
                 return
             self._send_json(404, {"ok": False, "error": "Unknown endpoint"})
 
@@ -439,6 +505,14 @@ def make_handler(state: DaemonState):
                 self._send_json(401, {"ok": False, "error": "Unauthorized"})
                 return
             body = self._read_json()
+
+            if self.path == "/probe":
+                url = (body.get("url") or "").strip()
+                if not url:
+                    self._send_json(400, {"ok": False, "error": "Missing url"})
+                    return
+                self._send_json(200, probe_social_formats(url))
+                return
 
             if self.path == "/enqueue":
                 url = (body.get("url") or "").strip()
@@ -562,18 +636,37 @@ def make_handler(state: DaemonState):
     return Handler
 
 
-def main() -> None:
+def get_or_create_remote_token() -> str:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    if REMOTE_TOKEN_FILE.exists():
+        tok = REMOTE_TOKEN_FILE.read_text(encoding="utf-8").strip()
+        if tok:
+            return tok
+    tok = secrets.token_hex(16)
+    REMOTE_TOKEN_FILE.write_text(tok, encoding="utf-8")
+    return tok
 
-    secret = secrets.token_hex(16)
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Rangeline background daemon")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=0, help="Bind port (default: 0 ephemeral)")
+    parser.add_argument("--token", default="", help="API secret token")
+    args = parser.parse_args()
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    bind_port = args.port
+    if bind_port == 0:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((args.host, 0))
+            bind_port = s.getsockname()[1]
+
+    secret = args.token or (get_or_create_remote_token() if args.host != "127.0.0.1" else secrets.token_hex(16))
     state = DaemonState(secret)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(state))
+    server = ThreadingHTTPServer((args.host, bind_port), make_handler(state))
 
     DAEMON_FILE.write_text(
-        json.dumps({"port": port, "secret": secret, "pid": os.getpid()}),
+        json.dumps({"port": bind_port, "secret": secret, "pid": os.getpid(), "host": args.host}),
         encoding="utf-8",
     )
     server.serve_forever()
